@@ -1,0 +1,5 @@
+# 构建产物
+build/
+
+# 第三方依赖与工具链（JUCE 源码需自行放置到 tools/JUCE-8.0.15）
+tools/
