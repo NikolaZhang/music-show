@@ -30,6 +30,12 @@ juce::var themeToJson (const Theme& theme)
     obj->setProperty ("accent2",          colourToJson (theme.accent2));
     obj->setProperty ("backgroundImageOpacity", theme.backgroundImageOpacity);
     obj->setProperty ("backgroundImage",  theme.backgroundImage.getFullPathName());
+    obj->setProperty ("bloomAmount",       theme.bloomAmount);
+    obj->setProperty ("vignetteStrength",  theme.vignetteStrength);
+    obj->setProperty ("pulseStrength",     theme.pulseStrength);
+    obj->setProperty ("grainAmount",       theme.grainAmount);
+    obj->setProperty ("colorMappingMode",  theme.colorMappingMode);
+    obj->setProperty ("showHud",           theme.showHud);
     return juce::var (obj);
 }
 
@@ -48,6 +54,18 @@ void themeFromJson (const juce::var& state, Theme& theme)
         theme.accent2 = colourFromJson (state["accent2"], theme.accent2);
     if (state.hasProperty ("backgroundImageOpacity"))
         theme.backgroundImageOpacity = (float) state["backgroundImageOpacity"];
+    if (state.hasProperty ("bloomAmount"))
+        theme.bloomAmount = (float) state["bloomAmount"];
+    if (state.hasProperty ("vignetteStrength"))
+        theme.vignetteStrength = (float) state["vignetteStrength"];
+    if (state.hasProperty ("pulseStrength"))
+        theme.pulseStrength = (float) state["pulseStrength"];
+    if (state.hasProperty ("grainAmount"))
+        theme.grainAmount = (float) state["grainAmount"];
+    if (state.hasProperty ("colorMappingMode"))
+        theme.colorMappingMode = (int) state["colorMappingMode"];
+    if (state.hasProperty ("showHud"))
+        theme.showHud = (bool) state["showHud"];
 
     if (state.hasProperty ("backgroundImage"))
     {

@@ -196,6 +196,13 @@ MainComponent::MainComponent()
     presetComboBox.setTextWhenNothingSelected ("选择预设…");
     presetComboBox.setTextWhenNoChoicesAvailable ("（尚无预设）");
     presetComboBox.setTooltip ("已保存的外观预设");
+    presetComboBox.onChange = [this]
+    {
+        const auto name = presetComboBox.getText();
+
+        if (name.isNotEmpty())
+            applyPreset (name);
+    };
 
     styleComboBox.setTextWhenNothingSelected ("一键风格…");
     styleComboBox.setTooltip ("一键应用风格预设（图层组合 + 配色）");
