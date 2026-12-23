@@ -1,5 +1,6 @@
 #include "VideoExporter.h"
 #include "../Core/SpectrumAnalyzer.h"
+#include "../Core/VideoBackground.h"
 
 #if JUCE_WINDOWS
  #include <windows.h>
@@ -437,6 +438,47 @@ bool VideoExporter::renderExport (juce::String& errorMessage)
     // 透明导出模式（MOV / WebM）：通知 renderer 跳过背景、光晕、暗角、颗粒等后处理
     const bool transparentExport = settings.format != ExportSettings::OutputFormat::mp4H264;
 
+    // 背景视频：仅在不透明导出（MP4）且主题处于视频背景模式时，按导出帧率顺序解码视频作为背景。
+    // 透明导出忽略背景；未选择视频时回退为颜色渐变。
+    std::unique_ptr<VideoBackgroundReader> backgroundVideoReader;
+    juce::Image videoBackgroundFrame;
+
+    if (! transparentExport && settings.theme.backgroundMode == Theme::BackgroundMode::video)
+    {
+        if (settings.theme.backgroundVideo.existsAsFile())
+        {
+            // 解码尺寸限制在长边 1920 以内并保持偶数，避免高分辨率导出时在管道中搬运过大的原始帧
+            auto decodeWidth = width;
+            auto decodeHeight = height;
+            const auto longEdge = juce::jmax (decodeWidth, decodeHeight);
+
+            if (longEdge > 1920)
+            {
+                const auto scale = 1920.0 / (double) longEdge;
+                decodeWidth = juce::jmax (2, juce::roundToInt ((double) decodeWidth * scale));
+                decodeHeight = juce::jmax (2, juce::roundToInt ((double) decodeHeight * scale));
+            }
+
+            decodeWidth &= ~1;
+            decodeHeight &= ~1;
+
+            backgroundVideoReader = std::make_unique<VideoBackgroundReader>();
+            juce::String videoError;
+
+            if (! backgroundVideoReader->open (settings.theme.backgroundVideo, settings.ffmpegPath,
+                                               decodeWidth, decodeHeight, fps, videoError))
+            {
+                errorMessage = videoError;
+                return false;
+            }
+        }
+        else
+        {
+            // 与预览一致：未选择视频或文件缺失时回退为颜色渐变
+            settings.theme.backgroundMode = Theme::BackgroundMode::gradient;
+        }
+    }
+
     settings.renderer->setTransparentBackground (transparentExport);
 
     // 无论成功、失败还是取消，退出本函数时都要恢复 renderer 的透明导出状态
@@ -603,6 +645,17 @@ bool VideoExporter::renderExport (juce::String& errorMessage)
         // 严格按当前帧时间点取样：分析窗口只包含该时刻之前的音频。
         auto frame = analyzer.update (timeSeconds, 1.0f / (float) fps);
 
+        // 背景视频按导出帧序号逐帧解码（fps 滤镜 + 循环播放，保证与导出时间一一对应）
+        if (backgroundVideoReader != nullptr)
+        {
+            if (! backgroundVideoReader->readNextFrame (videoBackgroundFrame))
+            {
+                // 中途解码失败：停止使用背景视频，后续帧自动回退为主题渐变
+                backgroundVideoReader.reset();
+                videoBackgroundFrame = juce::Image();
+            }
+        }
+
         {
             // 透明导出时先清空为透明（renderer 不会画背景）
             // 注意：必须直接清空图像像素，不能只 g.setColour(transparentBlack)+fillAll，
@@ -616,7 +669,8 @@ bool VideoExporter::renderExport (juce::String& errorMessage)
                                        1.0f / (float) fps,
                                        (float) frameIndex / (float) totalFrames,
                                        settings.theme,
-                                       backgroundImage.isValid() ? &backgroundImage : nullptr);
+                                       backgroundImage.isValid() ? &backgroundImage : nullptr,
+                                       videoBackgroundFrame.isValid() ? &videoBackgroundFrame : nullptr);
         }
 
         juce::Image::BitmapData pixels (frameImage, juce::Image::BitmapData::readOnly);

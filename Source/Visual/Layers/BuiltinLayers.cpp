@@ -52,6 +52,20 @@ LayerParameter makeRange (const juce::String& id, const juce::String& name,
     return p;
 }
 
+LayerParameter makeChoice (const juce::String& id, const juce::String& name,
+                           const juce::StringArray& choices, int defaultIndex)
+{
+    LayerParameter p;
+    p.id = id;
+    p.name = name;
+    p.minValue = 0.0f;
+    p.maxValue = (float) juce::jmax (0, choices.size() - 1);
+    p.defaultValue = (float) juce::jlimit (0, juce::jmax (0, choices.size() - 1), defaultIndex);
+    p.kind = ParameterKind::choice;
+    p.choices = choices;
+    return p;
+}
+
 // 把 0~1 的颜色位置量化到 8 个桶，便于把粒子批量合成少量 Path 后一次填充
 constexpr int colourBucketCount = 8;
 
@@ -59,6 +73,32 @@ int colourBucketFor (float t)
 {
     return juce::jlimit (0, colourBucketCount - 1,
                          (int) (juce::jlimit (0.0f, 1.0f, t) * (float) colourBucketCount));
+}
+
+struct GridFit
+{
+    int columns = 1;
+    int rows = 1;
+    float cell = 0.0f;
+};
+
+// 在可行宽高内寻找能容纳 count 个等圆的最大方格格子尺寸
+GridFit findBestGridFit (float availableWidth, float availableHeight, int count)
+{
+    GridFit best;
+    best.rows = juce::jmax (1, count);
+    best.cell = juce::jmin (availableWidth, availableHeight / (float) best.rows);
+
+    for (int columns = 1; columns <= count; ++columns)
+    {
+        const auto rows = (count + columns - 1) / columns;
+        const auto cell = juce::jmin (availableWidth / (float) columns, availableHeight / (float) rows);
+
+        if (cell > best.cell)
+            best = { columns, rows, cell };
+    }
+
+    return best;
 }
 
 } // namespace
@@ -1913,6 +1953,7 @@ void SpectrumMountainsLayer::render (juce::Graphics& g, const VisualContext& con
 std::vector<LayerParameter> KaleidoscopeLayer::getParameters() const
 {
     return {
+        makeChoice ("style", "花纹样式", { "经典花瓣", "镜像万花筒", "彩绘玻璃", "蕾丝曼陀罗", "水晶棱镜" }, 0),
         makeParam ("segments", "对称面数", 3.0f, 16.0f, 8.0f),
         makeParam ("radius", "基础半径", 0.1f, 0.55f, 0.34f),
         makeParam ("length", "花瓣长度", 0.05f, 0.4f, 0.2f),
@@ -1923,9 +1964,167 @@ std::vector<LayerParameter> KaleidoscopeLayer::getParameters() const
         makeParam ("wave", "边缘波动", 0.0f, 1.0f, 0.22f),
         makeParam ("inner", "内圈花瓣", 0.0f, 1.0f, 1.0f, true),
         makeParam ("core", "中心光核", 0.0f, 1.0f, 1.0f, true),
+        makeParam ("ripple", "脉动纹路", 0.0f, 1.0f, 0.0f, true),
+        makeParam ("spark", "星尘粒子", 0.0f, 1.0f, 0.0f, true),
+        makeParam ("rings", "同心涟漪", 0.0f, 1.0f, 0.0f, true),
+        makeParam ("multi", "多实例生成", 0.0f, 1.0f, 0.0f, true),
+        makeParam ("count", "实例数量", 2.0f, 10.0f, 4.0f),
         makeParam ("posX", "水平位置", 0.0f, 1.0f, 0.5f),
         makeParam ("posY", "垂直位置", 0.0f, 1.0f, 0.5f)
     };
+}
+
+void KaleidoscopeLayer::copySettingsFrom (const VisualizerLayer& other)
+{
+    VisualizerLayer::copySettingsFrom (other);
+
+    if (const auto* otherKaleidoscope = dynamic_cast<const KaleidoscopeLayer*> (&other))
+    {
+        rotation = otherKaleidoscope->rotation;
+        layoutSeed = otherKaleidoscope->layoutSeed;
+        multiActive = otherKaleidoscope->multiActive;
+        layoutCache = otherKaleidoscope->layoutCache;
+    }
+}
+
+void KaleidoscopeLayer::ensureMultiLayout (int width, int height, int count, float baseRadius,
+                                           float petalLength, float thickness, float bassPulse)
+{
+    const LayoutSignature signature { width, height, count, baseRadius, petalLength, thickness, bassPulse };
+
+    if (layoutCache.valid && layoutCache.signature == signature)
+        return;
+
+    layoutCache.signature = signature;
+    layoutCache.instances.clear();
+    layoutCache.valid = true;
+
+    if (width <= 0 || height <= 0 || count <= 0)
+        return;
+
+    const auto w = (float) width;
+    const auto h = (float) height;
+    const auto minDimension = juce::jmin (w, h);
+    const auto edgeMargin = juce::jlimit (4.0f, 32.0f, minDimension * 0.025f);
+    const auto availW = w - edgeMargin * 2.0f;
+    const auto availH = h - edgeMargin * 2.0f;
+
+    if (availW <= 0.0f || availH <= 0.0f)
+        return;
+
+    const auto fit = findBestGridFit (availW, availH, count);
+
+    // 先用网格估算最多能放下多大的等圆，再留出约 22% 的余量用于随机散布；
+    // 即使随机撒点失败，兜底网格也一定排得下同样大小的万花筒。
+    constexpr float randomFillFactor = 0.78f;
+    const auto maxVisualRadius = fit.cell * 0.5f * randomFillFactor;
+    // 花瓣最远点：0.88（最大伸展）× 1.10（边缘波动与频谱分量上限）
+    const auto naturalOuterRadius = 0.88f * 1.10f * (baseRadius + petalLength) * (1.0f + 0.3f * bassPulse);
+    const auto strokePad = thickness * 2.0f + 2.0f; // 外层辉光半宽 + 抗锯齿余量
+
+    if (maxVisualRadius <= strokePad + 1.0f)
+        return;
+
+    const auto targetVisualRadius = juce::jmin (naturalOuterRadius + strokePad, maxVisualRadius);
+    const auto geometricRadius = juce::jmax (0.0f, targetVisualRadius - strokePad);
+    const auto scale = juce::jlimit (0.0f, 1.0f, geometricRadius / juce::jmax (0.0001f, naturalOuterRadius));
+    const auto effectiveRadius = targetVisualRadius;
+
+    const auto xMin = edgeMargin + effectiveRadius;
+    const auto xMax = w - edgeMargin - effectiveRadius;
+    const auto yMin = edgeMargin + effectiveRadius;
+    const auto yMax = h - edgeMargin - effectiveRadius;
+
+    if (xMax < xMin || yMax < yMin)
+        return;
+
+    const auto gap = juce::jmin (juce::jmax (2.0f, minDimension * 0.012f), fit.cell * 0.20f);
+    const auto minDistance = effectiveRadius * 2.0f + gap;
+    const auto minDistanceSq = minDistance * minDistance;
+
+    juce::Random random;
+    random.setSeed ((juce::int64) (layoutSeed ^ (0x9e3779b97f4a7c15ULL * (std::uint64_t) count)));
+
+    constexpr int maxRestarts = 24;
+    constexpr int samplesPerInstance = 1200;
+    std::vector<juce::Point<float>> centres;
+    centres.reserve ((size_t) count);
+    bool placedAll = false;
+
+    for (int restart = 0; restart < maxRestarts && ! placedAll; ++restart)
+    {
+        centres.clear();
+        bool placementOk = true;
+
+        for (int i = 0; i < count; ++i)
+        {
+            bool placed = false;
+
+            for (int sample = 0; sample < samplesPerInstance; ++sample)
+            {
+                const juce::Point<float> candidate (xMin + random.nextFloat() * (xMax - xMin),
+                                                    yMin + random.nextFloat() * (yMax - yMin));
+                bool isClear = true;
+
+                for (const auto& other : centres)
+                {
+                    const auto dx = candidate.x - other.x;
+                    const auto dy = candidate.y - other.y;
+
+                    if (dx * dx + dy * dy < minDistanceSq)
+                    {
+                        isClear = false;
+                        break;
+                    }
+                }
+
+                if (isClear)
+                {
+                    centres.push_back (candidate);
+                    placed = true;
+                    break;
+                }
+            }
+
+            if (! placed)
+            {
+                placementOk = false;
+                break;
+            }
+        }
+
+        placedAll = placementOk;
+    }
+
+    // 极端情况下随机撒点可能凑不齐，退回居中排列的网格，绝不重叠
+    if (! placedAll)
+    {
+        centres.clear();
+        const auto cell = minDistance;
+        const auto gridTop = edgeMargin + (availH - (float) fit.rows * cell) * 0.5f;
+
+        for (int row = 0; row < fit.rows && (int) centres.size() < count; ++row)
+        {
+            const auto itemsInRow = juce::jmin (fit.columns, count - row * fit.columns);
+            const auto rowLeft = edgeMargin + (availW - (float) itemsInRow * cell) * 0.5f;
+
+            for (int col = 0; col < itemsInRow; ++col)
+                centres.emplace_back (rowLeft + ((float) col + 0.5f) * cell,
+                                      gridTop + ((float) row + 0.5f) * cell);
+        }
+    }
+
+    layoutCache.instances.reserve ((size_t) count);
+
+    for (const auto& centre : centres)
+    {
+        MultiInstance instance;
+        instance.centre = centre;
+        instance.radius = effectiveRadius;
+        instance.scale = scale;
+        instance.phase = random.nextFloat() * juce::MathConstants<float>::twoPi;
+        layoutCache.instances.push_back (instance);
+    }
 }
 
 void KaleidoscopeLayer::render (juce::Graphics& g, const VisualContext& context)
@@ -1938,10 +2137,9 @@ void KaleidoscopeLayer::render (juce::Graphics& g, const VisualContext& context)
     const auto colour = getColour();
     const auto w = (float) context.width;
     const auto h = (float) context.height;
-    const auto centre = juce::Point<float> (w * juce::jlimit (0.0f, 1.0f, param ("posX", 0.5f)),
-                                            h * juce::jlimit (0.0f, 1.0f, param ("posY", 0.5f)));
     const auto minDimension = juce::jmin (w, h);
 
+    const auto style = juce::jlimit (0, 4, (int) std::round (param ("style", 0.0f)));
     const auto segments = juce::jlimit (3, 16, (int) std::round (param ("segments", 8.0f)));
     const auto detail = juce::jlimit (24, 200, (int) std::round (param ("detail", 96.0f)));
     const auto baseRadius = minDimension * juce::jlimit (0.1f, 0.55f, param ("radius", 0.34f));
@@ -1952,98 +2150,1090 @@ void KaleidoscopeLayer::render (juce::Graphics& g, const VisualContext& context)
     const auto waveAmount = juce::jlimit (0.0f, 1.0f, param ("wave", 0.22f));
     const auto innerOn = param ("inner", 1.0f) > 0.5f;
     const auto coreOn = param ("core", 1.0f) > 0.5f;
+    const auto rippleOn = param ("ripple", 0.0f) > 0.5f;
+    const auto sparkOn = param ("spark", 0.0f) > 0.5f;
+    const auto ringsOn = param ("rings", 0.0f) > 0.5f;
+    const auto multiOn = param ("multi", 0.0f) > 0.5f;
+    const auto instanceCount = juce::jlimit (2, 10, (int) std::round (param ("count", 4.0f)));
     const auto dt = juce::jlimit (0.001f, 0.1f, context.deltaSeconds);
 
     rotation += spin * dt * 0.5f;
 
-    const auto pulse = 1.0f + frame->bass * bassPulse;
+    // 低音使用上限 1 做钳制，多实例布局的外接圆半径按同一上限估算，保证不重叠
+    const auto bassNow = juce::jlimit (0.0f, 1.0f, frame->bass);
+    const auto trebleNow = juce::jlimit (0.0f, 1.0f, frame->treble);
+    const auto pulse = 1.0f + bassNow * bassPulse;
     const auto maxReach = (baseRadius + petalLength) * pulse * 0.88f;
-    const auto aperture = juce::MathConstants<float>::pi / (float) segments * 0.92f;
+    const auto halfSector = juce::MathConstants<float>::pi / (float) segments;
+    const auto aperture = halfSector * 0.92f;
+    const auto twoPi = juce::MathConstants<float>::twoPi;
     const auto t = (float) context.timeSeconds;
 
-    // 单个花瓣：从中枢向外伸展，边缘随频谱起伏，形似火焰舌
-    const auto edgeRadius = [&] (float u)
+    const auto polar = [] (float angle, float radius)
     {
-        const auto spec = sampleSpectrum (frame->spectrum, 0.12f + 0.8f * u);
-        return maxReach * (0.16f + 0.84f * u) * (0.68f + 0.42f * std::pow (spec, 0.85f));
+        return juce::Point<float> (std::cos (angle) * radius, std::sin (angle) * radius);
     };
 
-    const auto edgeHalfWidth = [&] (float u)
+    const auto specAt = [&] (float position01)
     {
-        return aperture * std::pow (1.0f - u, 0.8f)
-                 * (1.0f - waveAmount
-                    + waveAmount * std::sin (u * 6.5f + t * 2.0f + 0.9f * std::sin (t * 0.7f)));
+        return juce::jlimit (0.0f, 1.0f, sampleSpectrum (frame->spectrum, position01));
     };
 
-    juce::Path petal;
-
-    for (int j = 0; j <= detail; ++j)
+    const auto transformPoint = [] (const juce::AffineTransform& transform, juce::Point<float> point)
     {
-        const auto u = (float) j / (float) detail;
-        const auto angle = -edgeHalfWidth (u);
-        const auto radius = edgeRadius (u);
-        const auto point = juce::Point<float> (centre.x + std::cos (angle) * radius,
-                                               centre.y + std::sin (angle) * radius);
+        transform.transformPoint (point.x, point.y);
+        return point;
+    };
 
-        if (j == 0)
-            petal.startNewSubPath (point);
-        else
-            petal.lineTo (point);
-    }
-
-    for (int j = detail; j >= 0; --j)
+    const auto colourFor = [&] (float position01)
     {
-        const auto u = (float) j / (float) detail;
-        const auto angle = edgeHalfWidth (u);
-        const auto radius = edgeRadius (u);
-        petal.lineTo (centre.x + std::cos (angle) * radius,
-                      centre.y + std::sin (angle) * radius);
-    }
+        return colourAt (juce::jlimit (0.0f, 1.0f, position01));
+    };
 
-    petal.closeSubPath();
-
-    for (int k = 0; k < segments; ++k)
+    // 所有风格的外形都控制在外接圆 maxReach + 描边余量内，多实例不重叠的布局保证依然成立
+    const auto drawCoreGlow = [&] (juce::Point<float> centre, float scale)
     {
-        const auto angleBase = rotation + juce::MathConstants<float>::twoPi * (float) k / (float) segments;
-        const auto col = isGradientEnabled() ? colourAt ((float) k / (float) segments) : colour;
-        const auto outer = juce::AffineTransform::rotation (angleBase, centre.x, centre.y);
+        if (! coreOn)
+            return;
 
-        g.setColour (col.withAlpha (0.07f));
-        g.fillPath (petal, outer);
-
-        g.setColour (col.withAlpha (0.08f));
-        g.strokePath (petal, roundedStroke (thickness, 4.0f), outer);
-        g.setColour (col.withAlpha (0.18f));
-        g.strokePath (petal, roundedStroke (thickness, 2.2f), outer);
-        g.setColour (col.withAlpha (0.85f));
-        g.strokePath (petal, roundedStroke (thickness), outer);
-
-        // 内圈小花瓣：缩小并错开半个扇区，补出层次
-        if (innerOn)
-        {
-            const auto innerColour = mix (col, juce::Colours::white, 0.3f);
-            const auto inner = juce::AffineTransform::scale (0.55f, 0.55f, centre.x, centre.y)
-                                   .followedBy (juce::AffineTransform::rotation (angleBase + aperture,
-                                                                                 centre.x, centre.y));
-
-            g.setColour (innerColour.withAlpha (0.05f));
-            g.fillPath (petal, inner);
-            g.setColour (innerColour.withAlpha (0.30f));
-            g.strokePath (petal, roundedStroke (thickness * 0.7f), inner);
-        }
-    }
-
-    // 中心光核
-    if (coreOn)
-    {
-        const auto coreRadius = minDimension * 0.014f * pulse;
+        const auto coreRadius = minDimension * 0.014f * pulse * scale;
         g.setColour (colour.withAlpha (0.12f));
         g.fillEllipse (centre.x - coreRadius * 2.6f, centre.y - coreRadius * 2.6f,
                        coreRadius * 5.2f, coreRadius * 5.2f);
         g.setColour (juce::Colours::white.withAlpha (0.55f));
         g.fillEllipse (centre.x - coreRadius, centre.y - coreRadius,
                        coreRadius * 2.0f, coreRadius * 2.0f);
+    };
+
+    // 可选的动态特效：同心涟漪（低音驱动、逐圈向外扩散淡出，程序化计算保证导出可复现）
+    const auto drawRings = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto ringColour = mix (colour, juce::Colours::white, 0.3f);
+        const auto ringWidth = juce::jmax (0.8f, thickness * 0.55f) * scale;
+
+        for (int j = 0; j < 3; ++j)
+        {
+            const auto speed = 0.22f + 0.06f * (float) j;
+            const auto raw = t * speed + (float) j / 3.0f + phase * 0.159f;
+            const auto phase01 = raw - std::floor (raw);
+            const auto radius = maxReach * scale * (0.08f + 0.72f * phase01);
+            const auto fade = std::pow (1.0f - phase01, 1.5f);
+            const auto alpha = fade * (0.16f + 0.46f * bassNow) * 0.8f;
+
+            g.setColour (ringColour.withAlpha (alpha * 0.35f));
+            g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, ringWidth * 3.0f);
+            g.setColour (ringColour.withAlpha (alpha));
+            g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, ringWidth);
+        }
+    };
+
+    // 可选的动态特效：星尘粒子，沿频谱带分布的发光小点环绕飘动
+    const auto drawSparks = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto sparkCount = juce::jlimit (12, 48, segments * 4);
+
+        for (int i = 0; i < sparkCount; ++i)
+        {
+            const auto fi = (float) i / (float) sparkCount;
+            const auto band = specAt (0.08f + 0.84f * fi);
+            const auto seed = (float) i * 2.399963f;
+            const auto orbit = maxReach * scale
+                               * (0.30f + 0.50f * band + 0.06f * std::sin (t * 1.3f + seed * 1.7f + phase));
+            const auto angle = seed * 1.9f + phase + t * (0.25f + 0.55f * fi) + rotation * 0.8f;
+            const auto p = juce::Point<float> (centre.x + std::cos (angle) * orbit,
+                                               centre.y + std::sin (angle) * orbit);
+            const auto twinkle = 0.30f + 0.70f * std::pow (0.5f + 0.5f * std::sin (t * (1.7f + 2.1f * fi) + seed * 2.1f + phase), 2.0f);
+            const auto dotRadius = juce::jmax (0.9f, minDimension * 0.0020f * scale
+                                                        * (0.65f + 1.0f * twinkle) * (1.0f + 0.5f * bassNow));
+            const auto sparkColour = mix (colourFor (fi), juce::Colours::white, 0.35f + 0.45f * twinkle);
+
+            g.setColour (sparkColour.withAlpha (0.10f + 0.10f * twinkle));
+            g.fillEllipse (p.x - dotRadius * 2.4f, p.y - dotRadius * 2.4f, dotRadius * 4.8f, dotRadius * 4.8f);
+            g.setColour (sparkColour.withAlpha (0.45f + 0.45f * twinkle));
+            g.fillEllipse (p.x - dotRadius, p.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+        }
+    };
+
+    //==========================================================================
+    // 风格 0：经典花瓣
+    //==========================================================================
+    juce::Path petal;
+
+    if (style == 0)
+    {
+        // 单个花瓣：围绕原点构建（未缩放），边缘随频谱起伏，形似火焰舌
+        const auto edgeRadius = [&] (float u)
+        {
+            const auto spec = specAt (0.12f + 0.8f * u);
+            return maxReach * (0.16f + 0.84f * u) * (0.68f + 0.42f * std::pow (spec, 0.85f));
+        };
+
+        const auto edgeHalfWidth = [&] (float u)
+        {
+            return aperture * std::pow (1.0f - u, 0.8f)
+                     * (1.0f - waveAmount
+                        + waveAmount * std::sin (u * 6.5f + t * 2.0f + 0.9f * std::sin (t * 0.7f)));
+        };
+
+        for (int j = 0; j <= detail; ++j)
+        {
+            const auto u = (float) j / (float) detail;
+            const auto angle = -edgeHalfWidth (u);
+            const auto radius = edgeRadius (u);
+            const auto point = juce::Point<float> (std::cos (angle) * radius, std::sin (angle) * radius);
+
+            if (j == 0)
+                petal.startNewSubPath (point);
+            else
+                petal.lineTo (point);
+        }
+
+        for (int j = detail; j >= 0; --j)
+        {
+            const auto u = (float) j / (float) detail;
+            const auto angle = edgeHalfWidth (u);
+            const auto radius = edgeRadius (u);
+            petal.lineTo (std::cos (angle) * radius, std::sin (angle) * radius);
+        }
+
+        petal.closeSubPath();
     }
+
+    const auto drawClassic = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto instanceTransform = juce::AffineTransform::scale (scale)
+                                           .followedBy (juce::AffineTransform::translation (centre.x, centre.y));
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto angleBase = rotation + phase + twoPi * (float) k / (float) segments;
+            const auto col = colourFor ((float) k / (float) segments);
+            const auto outer = juce::AffineTransform::rotation (angleBase).followedBy (instanceTransform);
+
+            g.setColour (col.withAlpha (0.07f));
+            g.fillPath (petal, outer);
+
+            g.setColour (col.withAlpha (0.08f));
+            g.strokePath (petal, roundedStroke (thickness, 4.0f), outer);
+            g.setColour (col.withAlpha (0.18f));
+            g.strokePath (petal, roundedStroke (thickness, 2.2f), outer);
+            g.setColour (col.withAlpha (0.85f));
+            g.strokePath (petal, roundedStroke (thickness), outer);
+
+            // 内圈小花瓣：缩小并错开半个扇区，补出层次
+            if (innerOn)
+            {
+                const auto innerColour = mix (col, juce::Colours::white, 0.3f);
+                const auto inner = juce::AffineTransform::scale (0.55f)
+                                       .followedBy (juce::AffineTransform::rotation (angleBase + aperture))
+                                       .followedBy (instanceTransform);
+
+                g.setColour (innerColour.withAlpha (0.05f));
+                g.fillPath (petal, inner);
+                g.setColour (innerColour.withAlpha (0.30f));
+                g.strokePath (petal, roundedStroke (thickness * 0.7f), inner);
+            }
+
+            // 可选：脉动纹路，花瓣内部随频谱起伏的细轮廓
+            if (rippleOn)
+            {
+                for (int r = 0; r < 3; ++r)
+                {
+                    const auto rr = juce::jlimit (0.20f, 0.92f,
+                                                  0.76f - 0.20f * (float) r
+                                                      + 0.045f * std::sin (t * 2.2f + angleBase * 3.0f + (float) r * 1.3f + phase));
+                    const auto band = specAt (0.15f + 0.65f * (1.0f - rr));
+                    const auto contour = juce::AffineTransform::scale (rr).followedBy (outer);
+
+                    g.setColour (mix (col, juce::Colours::white, 0.45f).withAlpha (0.10f + 0.28f * band));
+                    g.strokePath (petal, roundedStroke (juce::jmax (0.6f, thickness * 0.5f)), contour);
+                }
+            }
+        }
+
+        drawCoreGlow (centre, scale);
+    };
+
+    //==========================================================================
+    // 风格 1：镜像万花筒（双尖透镜 + 明暗分面 + 镜面弧线）
+    //==========================================================================
+    struct MirrorLens
+    {
+        juce::Path outline;
+        juce::Path lightHalf;
+        juce::Path darkHalf;
+        juce::Path spine;
+        float band = 0.0f;
+        float whiteMix = 0.25f;
+    };
+
+    std::vector<std::vector<MirrorLens>> mirrorWedges ((size_t) segments);
+    std::vector<juce::Path> mirrorArcs ((size_t) segments);
+
+    if (style == 1)
+    {
+        const auto makeMirrorLens = [&] (float centerAngle, float halfSpan, float rInner, float rOuter,
+                                         float band, float wobbleOffset, float whiteMix)
+        {
+            MirrorLens lens;
+            lens.band = band;
+            lens.whiteMix = whiteMix;
+
+            const auto steps = juce::jlimit (16, 48, detail / 2);
+            std::vector<juce::Point<float>> plusSide;
+            std::vector<juce::Point<float>> minusSide;
+            plusSide.reserve ((size_t) steps + 1);
+            minusSide.reserve ((size_t) steps + 1);
+
+            for (int j = 0; j <= steps; ++j)
+            {
+                const auto u = (float) j / (float) steps;
+                const auto r = rInner + (rOuter - rInner) * u;
+                const auto env = std::pow (std::max (0.0f, std::sin (juce::MathConstants<float>::pi * u)), 0.8f);
+                const auto wobble = juce::jlimit (0.35f, 1.0f,
+                                                  1.0f - waveAmount * 0.55f
+                                                      + waveAmount * 0.55f
+                                                            * std::sin (u * 6.5f + t * 2.0f + wobbleOffset
+                                                                        + 0.9f * std::sin (t * 0.7f + wobbleOffset)));
+                const auto s = specAt (juce::jlimit (0.0f, 1.0f, band + (u - 0.5f) * 0.30f));
+                const auto w = halfSpan * env * wobble * (0.52f + 0.48f * s);
+
+                plusSide.push_back (polar (centerAngle + w, r));
+                minusSide.push_back (polar (centerAngle - w, r));
+            }
+
+            lens.outline.startNewSubPath (minusSide.front().x, minusSide.front().y);
+
+            for (size_t i = 1; i < minusSide.size(); ++i)
+                lens.outline.lineTo (minusSide[i].x, minusSide[i].y);
+
+            for (size_t i = plusSide.size(); i-- > 0;)
+                lens.outline.lineTo (plusSide[i].x, plusSide[i].y);
+
+            lens.outline.closeSubPath();
+
+            lens.lightHalf.startNewSubPath (minusSide.front().x, minusSide.front().y);
+
+            for (size_t i = 1; i < minusSide.size(); ++i)
+                lens.lightHalf.lineTo (minusSide[i].x, minusSide[i].y);
+
+            lens.lightHalf.closeSubPath();
+
+            lens.darkHalf.startNewSubPath (plusSide.front().x, plusSide.front().y);
+
+            for (size_t i = 1; i < plusSide.size(); ++i)
+                lens.darkHalf.lineTo (plusSide[i].x, plusSide[i].y);
+
+            lens.darkHalf.closeSubPath();
+
+            const auto spineStart = polar (centerAngle, rInner);
+            const auto spineEnd = polar (centerAngle, rOuter);
+            lens.spine.startNewSubPath (spineStart.x, spineStart.y);
+            lens.spine.lineTo (spineEnd.x, spineEnd.y);
+            return lens;
+        };
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto kPos = (float) k / (float) segments;
+            const auto mainBand = 0.12f + 0.66f * kPos;
+            const auto boundaryBand = 0.12f + 0.66f * std::fmod (kPos + 0.5f / (float) segments, 1.0f);
+            auto& wedge = mirrorWedges[(size_t) k];
+
+            const auto rOutMain = maxReach * (0.64f + 0.30f * specAt (mainBand));
+            wedge.push_back (makeMirrorLens (0.0f, halfSector * 0.58f, maxReach * 0.10f, rOutMain, mainBand, 0.0f, 0.30f));
+
+            const auto rOutBoundary = maxReach * (0.46f + 0.36f * specAt (boundaryBand));
+            wedge.push_back (makeMirrorLens (halfSector, halfSector * 0.50f, maxReach * 0.22f, rOutBoundary,
+                                             boundaryBand, 1.4f, 0.20f));
+
+            if (innerOn)
+            {
+                const auto rOutInner = maxReach * (0.30f + 0.12f * specAt (mainBand));
+                wedge.push_back (makeMirrorLens (0.0f, halfSector * 0.36f, maxReach * 0.06f, rOutInner,
+                                                 mainBand, 2.6f, 0.46f));
+            }
+        }
+
+        const std::array<float, 2> arcRadii {
+            maxReach * (0.38f + 0.10f * specAt (0.18f)),
+            maxReach * (0.64f + 0.14f * specAt (0.58f))
+        };
+        const auto arcSteps = 20;
+
+        for (int k = 0; k < segments; ++k)
+        {
+            auto& arc = mirrorArcs[(size_t) k];
+
+            for (const auto radius : arcRadii)
+            {
+                for (int j = 0; j <= arcSteps; ++j)
+                {
+                    const auto ang = -halfSector + 2.0f * halfSector * (float) j / (float) arcSteps;
+                    const auto p = polar (ang, radius);
+
+                    if (j == 0)
+                        arc.startNewSubPath (p.x, p.y);
+                    else
+                        arc.lineTo (p.x, p.y);
+                }
+            }
+        }
+    }
+
+    const auto drawMirror = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto instanceTransform = juce::AffineTransform::scale (scale)
+                                           .followedBy (juce::AffineTransform::translation (centre.x, centre.y));
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto col = colourFor ((float) k / (float) segments);
+            const auto angleBase = rotation + phase + twoPi * (float) k / (float) segments;
+            const auto outer = juce::AffineTransform::rotation (angleBase).followedBy (instanceTransform);
+
+            g.setColour (mix (col, juce::Colours::white, 0.35f).withAlpha (0.15f));
+            g.strokePath (mirrorArcs[(size_t) k], roundedStroke (juce::jmax (0.6f, thickness * 0.65f)), outer);
+
+            for (const auto& lens : mirrorWedges[(size_t) k])
+            {
+                const auto light = mix (col, juce::Colours::white, lens.whiteMix);
+                const auto dark = mix (col, juce::Colours::black, 0.25f);
+                const auto glow = specAt (lens.band);
+                const auto flicker = 1.0f + trebleNow * 0.4f;
+
+                g.setColour (light.withAlpha ((0.10f + 0.12f * glow) * flicker));
+                g.fillPath (lens.lightHalf, outer);
+
+                g.setColour (dark.withAlpha (0.05f + 0.08f * glow));
+                g.fillPath (lens.darkHalf, outer);
+
+                g.setColour (col.withAlpha (0.09f));
+                g.strokePath (lens.outline, roundedStroke (thickness, 3.0f), outer);
+                g.setColour (col.withAlpha (0.16f));
+                g.strokePath (lens.outline, roundedStroke (thickness, 1.8f), outer);
+                g.setColour (light.withAlpha (0.85f));
+                g.strokePath (lens.outline, roundedStroke (juce::jmax (0.6f, thickness * 0.85f)), outer);
+
+                g.setColour (mix (col, juce::Colours::white, 0.6f).withAlpha (0.28f));
+                g.strokePath (lens.spine, roundedStroke (juce::jmax (0.5f, thickness * 0.5f)), outer);
+
+                if (rippleOn)
+                {
+                    for (int r = 0; r < 2; ++r)
+                    {
+                        const auto rr = juce::jlimit (0.15f, 0.95f,
+                                                      0.82f - 0.19f * (float) r
+                                                          + 0.04f * std::sin (t * 2.1f + angleBase * 2.0f + (float) r * 1.7f + lens.band * 6.0f));
+                        const auto contour = juce::AffineTransform::scale (rr).followedBy (outer);
+
+                        g.setColour (light.withAlpha (0.12f + 0.26f * glow));
+                        g.strokePath (lens.outline, roundedStroke (juce::jmax (0.5f, thickness * 0.48f)), contour);
+                    }
+                }
+            }
+        }
+
+        drawCoreGlow (centre, scale);
+    };
+
+    //==========================================================================
+    // 风格 2：彩绘玻璃（玫瑰窗玻璃片 + 深色铅条分隔）
+    //==========================================================================
+    struct GlassPane
+    {
+        juce::Path outline;
+        juce::Point<float> centroid;
+        float colourPos = 0.0f;
+        float whiteMix = 0.12f;
+        float baseAlpha = 0.2f;
+        float glow = 0.0f;
+    };
+
+    struct GlassWedge
+    {
+        std::vector<GlassPane> panes;
+        juce::Path outerRim;
+        float rimGlow = 0.0f;
+    };
+
+    std::vector<GlassWedge> glassWedges ((size_t) segments);
+
+    if (style == 2)
+    {
+        const auto lowSpec = specAt (0.15f);
+        const auto midSpec = specAt (0.45f);
+        const auto highSpec = specAt (0.80f);
+        const auto r0 = maxReach * (0.20f + 0.14f * lowSpec);
+        const auto r1 = maxReach * (0.44f + 0.14f * midSpec);
+        const auto r2 = maxReach * (0.68f + 0.20f * highSpec);
+
+        const auto buildPane = [&] (const std::vector<juce::Point<float>>& pts, float colourPos, float whiteMix,
+                                    float baseAlpha, float glow)
+        {
+            GlassPane pane;
+            pane.colourPos = colourPos;
+            pane.whiteMix = whiteMix;
+            pane.baseAlpha = baseAlpha;
+            pane.glow = glow;
+
+            float sx = 0.0f;
+            float sy = 0.0f;
+
+            for (size_t i = 0; i < pts.size(); ++i)
+            {
+                if (i == 0)
+                    pane.outline.startNewSubPath (pts[i].x, pts[i].y);
+                else
+                    pane.outline.lineTo (pts[i].x, pts[i].y);
+
+                sx += pts[i].x;
+                sy += pts[i].y;
+            }
+
+            pane.outline.closeSubPath();
+            const auto count = (float) juce::jmax ((size_t) 1, pts.size());
+            pane.centroid = juce::Point<float> (sx / count, sy / count);
+            return pane;
+        };
+
+        // 外圈边界在扇区中线处最远、边界处略收，镜像拼接成花瓣状玫瑰窗外沿
+        const auto outerRadiusAt = [r2, halfSector] (float beta)
+        {
+            const auto norm = beta / halfSector;
+            return r2 * (1.0f - 0.12f * norm * norm);
+        };
+
+        const auto arcSteps = 12;
+        const std::array<float, 4> splits { -halfSector, -halfSector / 3.0f, halfSector / 3.0f, halfSector };
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto kPos = (float) k / (float) segments;
+            auto& wedge = glassWedges[(size_t) k];
+
+            // 内圈玻璃：每扇区一整片，汇聚到中心
+            if (innerOn)
+            {
+                std::vector<juce::Point<float>> pts;
+                pts.reserve ((size_t) arcSteps + 2);
+
+                for (int j = 0; j <= arcSteps; ++j)
+                    pts.push_back (polar (-halfSector + 2.0f * halfSector * (float) j / (float) arcSteps, r0));
+
+                pts.emplace_back (0.0f, 0.0f);
+                wedge.panes.push_back (buildPane (pts, kPos, 0.28f + 0.12f * lowSpec,
+                                                  0.16f + 0.22f * lowSpec, lowSpec));
+            }
+
+            // 中圈玻璃：每扇区左右两片
+            for (int p = 0; p < 2; ++p)
+            {
+                const auto a0 = -halfSector + halfSector * (float) p;
+                const auto a1 = a0 + halfSector;
+                std::vector<juce::Point<float>> pts;
+                pts.reserve ((size_t) arcSteps * 2 + 2);
+
+                for (int j = 0; j <= arcSteps; ++j)
+                    pts.push_back (polar (a0 + (a1 - a0) * (float) j / (float) arcSteps, r0));
+
+                for (int j = arcSteps; j >= 0; --j)
+                    pts.push_back (polar (a0 + (a1 - a0) * (float) j / (float) arcSteps, r1));
+
+                wedge.panes.push_back (buildPane (pts, kPos + 0.25f * (float) p / (float) segments,
+                                                  p == 0 ? 0.08f : 0.16f,
+                                                  p == 0 ? 0.13f + 0.20f * midSpec : 0.11f + 0.18f * midSpec,
+                                                  midSpec));
+            }
+
+            // 外圈玻璃：每扇区三片，外沿随波形收放
+            for (int p = 0; p < 3; ++p)
+            {
+                const auto a0 = splits[(size_t) p];
+                const auto a1 = splits[(size_t) p + 1];
+                std::vector<juce::Point<float>> pts;
+                pts.reserve ((size_t) arcSteps * 2 + 2);
+
+                for (int j = 0; j <= arcSteps; ++j)
+                {
+                    const auto ang = a0 + (a1 - a0) * (float) j / (float) arcSteps;
+                    pts.push_back (polar (ang, r1));
+                }
+
+                for (int j = arcSteps; j >= 0; --j)
+                {
+                    const auto ang = a0 + (a1 - a0) * (float) j / (float) arcSteps;
+                    pts.push_back (polar (ang, outerRadiusAt (ang)));
+                }
+
+                const auto posOffset = (p == 0 ? -0.25f : (p == 2 ? 0.25f : 0.0f)) / (float) segments;
+                const auto whiteMix = p == 1 ? 0.22f : 0.08f;
+                const auto baseAlpha = (p == 1 ? 0.15f : 0.11f) + (p == 1 ? 0.24f : 0.18f) * highSpec;
+                wedge.panes.push_back (buildPane (pts, kPos + posOffset, whiteMix, baseAlpha, highSpec));
+            }
+
+            // 外沿亮边路径
+            for (int j = 0; j <= arcSteps * 2; ++j)
+            {
+                const auto ang = -halfSector + 2.0f * halfSector * (float) j / (float) (arcSteps * 2);
+                const auto p = polar (ang, outerRadiusAt (ang));
+
+                if (j == 0)
+                    wedge.outerRim.startNewSubPath (p.x, p.y);
+                else
+                    wedge.outerRim.lineTo (p.x, p.y);
+            }
+
+            wedge.rimGlow = highSpec;
+        }
+    }
+
+    const auto drawStainedGlass = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto instanceTransform = juce::AffineTransform::scale (scale)
+                                           .followedBy (juce::AffineTransform::translation (centre.x, centre.y));
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto col = colourFor ((float) k / (float) segments);
+            const auto angleBase = rotation + phase + twoPi * (float) k / (float) segments;
+            const auto outer = juce::AffineTransform::rotation (angleBase).followedBy (instanceTransform);
+            auto& wedge = glassWedges[(size_t) k];
+
+            // 先铺所有玻璃片，再画铅条，避免相邻玻璃覆盖分隔线
+            for (const auto& pane : wedge.panes)
+            {
+                const auto glow = juce::jlimit (0.0f, 1.0f, pane.glow);
+                const auto fillCol = mix (colourFor (pane.colourPos), juce::Colours::white, pane.whiteMix);
+                const auto alpha = juce::jlimit (0.0f, 0.85f,
+                                                 pane.baseAlpha * (0.72f + 0.55f * glow) * (1.0f + 0.25f * trebleNow));
+
+                g.setColour (fillCol.withAlpha (alpha));
+                g.fillPath (pane.outline, outer);
+            }
+
+            for (const auto& pane : wedge.panes)
+            {
+                const auto glow = juce::jlimit (0.0f, 1.0f, pane.glow);
+
+                g.setColour (mix (colourFor (pane.colourPos), juce::Colours::white, 0.55f).withAlpha (0.10f + 0.20f * glow));
+                g.strokePath (pane.outline, roundedStroke (juce::jmax (0.5f, thickness * 0.45f)), outer);
+
+                g.setColour (juce::Colours::black.withAlpha (0.58f));
+                g.strokePath (pane.outline, roundedStroke (juce::jmax (0.8f, thickness * 1.7f)), outer);
+
+                if (rippleOn)
+                {
+                    const auto pulseScale = 0.72f + 0.05f * std::sin (t * 2.0f + pane.centroid.x * 0.01f + phase);
+                    const auto echo = juce::AffineTransform::translation (-pane.centroid.x, -pane.centroid.y)
+                                          .scaled (pulseScale)
+                                          .translated (pane.centroid.x, pane.centroid.y)
+                                          .followedBy (outer);
+
+                    g.setColour (mix (colourFor (pane.colourPos), juce::Colours::white, 0.6f).withAlpha (0.12f + 0.30f * glow));
+                    g.strokePath (pane.outline, roundedStroke (juce::jmax (0.5f, thickness * 0.45f)), echo);
+                }
+            }
+
+            g.setColour (col.withAlpha (0.10f));
+            g.strokePath (wedge.outerRim, roundedStroke (thickness, 3.2f), outer);
+
+            g.setColour (mix (col, juce::Colours::white, 0.4f).withAlpha (0.35f + 0.35f * wedge.rimGlow));
+            g.strokePath (wedge.outerRim, roundedStroke (juce::jmax (0.6f, thickness * 0.8f)), outer);
+        }
+
+        drawCoreGlow (centre, scale);
+    };
+
+    //==========================================================================
+    // 风格 3：蕾丝曼陀罗（多层扇贝花边 + 珠串 + 镂空圆环）
+    //==========================================================================
+    struct LaceRing
+    {
+        juce::Path scallop;
+        std::vector<juce::Point<float>> joints;
+        float alpha = 0.7f;
+        float glow = 0.5f;
+        float whiteMix = 0.3f;
+    };
+
+    struct LaceWedge
+    {
+        std::vector<LaceRing> rings;
+        juce::Path spoke;
+        juce::Path boundarySpoke;
+        juce::Path rosette;
+        std::vector<juce::Point<float>> beads;
+        std::vector<float> beadGlow;
+        float spokeGlow = 0.4f;
+        float boundaryGlow = 0.3f;
+    };
+
+    std::vector<LaceWedge> laceWedges ((size_t) segments);
+
+    if (style == 3)
+    {
+        struct LaceRingDef
+        {
+            float frac;
+            float bandPos;
+            int mult;
+            float whiteMix;
+            float baseAlpha;
+        };
+
+        const std::array<LaceRingDef, 4> ringDefs {{
+            { 0.22f, 0.12f, 1, 0.44f, 0.58f },
+            { 0.42f, 0.36f, 2, 0.36f, 0.66f },
+            { 0.60f, 0.60f, 2, 0.28f, 0.74f },
+            { 0.78f, 0.84f, 3, 0.24f, 0.82f }
+        }};
+
+        std::array<float, 4> ringRadius {};
+        std::array<float, 4> ringGlow {};
+
+        for (int j = 0; j < 4; ++j)
+        {
+            ringGlow[(size_t) j] = specAt (ringDefs[(size_t) j].bandPos);
+            ringRadius[(size_t) j] = maxReach * ringDefs[(size_t) j].frac
+                                     * (0.84f + 0.16f * ringGlow[(size_t) j])
+                                     * (1.0f + 0.03f * std::sin (t * 1.4f + (float) j * 1.1f));
+        }
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto kPos = (float) k / (float) segments;
+            auto& wedge = laceWedges[(size_t) k];
+
+            for (int j = 0; j < 4; ++j)
+            {
+                const auto& def = ringDefs[(size_t) j];
+                const auto R = ringRadius[(size_t) j];
+                const auto glow = ringGlow[(size_t) j];
+                const auto bump = R * 0.17f * (0.85f + 0.15f * glow);
+                const auto da = (2.0f * halfSector) / (float) def.mult;
+
+                LaceRing ring;
+                ring.alpha = def.baseAlpha;
+                ring.glow = glow;
+                ring.whiteMix = def.whiteMix;
+
+                for (int s = 0; s < def.mult; ++s)
+                {
+                    const auto a0 = -halfSector + da * (float) s;
+                    const auto a1 = a0 + da;
+                    const auto p0 = polar (a0, R);
+                    const auto p1 = polar (a1, R);
+                    const auto c0 = polar (a0 + da * 0.28f, R + bump * 1.15f);
+                    const auto c1 = polar (a1 - da * 0.28f, R + bump * 1.15f);
+
+                    ring.scallop.startNewSubPath (p0.x, p0.y);
+                    ring.scallop.cubicTo (c0.x, c0.y, c1.x, c1.y, p1.x, p1.y);
+                    ring.joints.push_back (p0);
+                }
+
+                wedge.rings.push_back (std::move (ring));
+            }
+
+            const auto spokeBand = 0.12f + 0.66f * kPos;
+            wedge.spokeGlow = specAt (spokeBand);
+            const auto rStart = maxReach * 0.06f;
+            const auto rEnd = maxReach * (0.52f + 0.30f * wedge.spokeGlow);
+            wedge.spoke.startNewSubPath (rStart, 0.0f);
+            wedge.spoke.lineTo (rEnd, 0.0f);
+
+            const std::array<float, 4> beadFractions { 0.34f, 0.58f, 0.80f, 1.0f };
+
+            for (const auto f : beadFractions)
+            {
+                wedge.beads.push_back (polar (0.0f, rEnd * f));
+                wedge.beadGlow.push_back (specAt (juce::jlimit (0.0f, 1.0f, spokeBand + (f - 0.5f) * 0.2f)));
+            }
+
+            if (innerOn)
+            {
+                const auto boundaryBand = 0.12f + 0.66f * std::fmod (kPos + 0.5f / (float) segments, 1.0f);
+                wedge.boundaryGlow = specAt (boundaryBand);
+                const auto p0 = polar (halfSector, maxReach * 0.20f);
+                const auto p1 = polar (halfSector, maxReach * (0.36f + 0.26f * wedge.boundaryGlow));
+                wedge.boundarySpoke.startNewSubPath (p0.x, p0.y);
+                wedge.boundarySpoke.lineTo (p1.x, p1.y);
+                wedge.beads.push_back (p1);
+                wedge.beadGlow.push_back (wedge.boundaryGlow);
+
+                const auto rosetteCentre = polar (0.0f, maxReach * 0.115f);
+                const auto rosetteRadius = maxReach * 0.052f;
+                wedge.rosette.addEllipse (rosetteCentre.x - rosetteRadius, rosetteCentre.y - rosetteRadius,
+                                          rosetteRadius * 2.0f, rosetteRadius * 2.0f);
+            }
+        }
+    }
+
+    const auto drawLace = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto instanceTransform = juce::AffineTransform::scale (scale)
+                                           .followedBy (juce::AffineTransform::translation (centre.x, centre.y));
+        const auto thin = juce::jmax (0.6f, thickness * 0.62f);
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto col = colourFor ((float) k / (float) segments);
+            const auto angleBase = rotation + phase + twoPi * (float) k / (float) segments;
+            const auto outer = juce::AffineTransform::rotation (angleBase).followedBy (instanceTransform);
+            auto& wedge = laceWedges[(size_t) k];
+
+            for (const auto& ring : wedge.rings)
+            {
+                const auto thread = mix (col, juce::Colours::white, ring.whiteMix);
+                const auto alpha = juce::jlimit (0.0f, 0.95f, ring.alpha * (0.70f + 0.40f * ring.glow));
+
+                g.setColour (thread.withAlpha (0.10f + 0.08f * ring.glow));
+                g.strokePath (ring.scallop, roundedStroke (thickness, 2.6f), outer);
+                g.setColour (thread.withAlpha (alpha));
+                g.strokePath (ring.scallop, roundedStroke (thin), outer);
+
+                if (rippleOn)
+                {
+                    const auto echoScale = 0.88f + 0.035f * std::sin (t * 2.0f + ring.whiteMix * 9.0f + phase);
+                    const auto echo = juce::AffineTransform::scale (echoScale).followedBy (outer);
+
+                    g.setColour (thread.withAlpha (0.10f + 0.26f * ring.glow));
+                    g.strokePath (ring.scallop, roundedStroke (juce::jmax (0.5f, thin * 0.75f)), echo);
+                }
+
+                for (size_t s = 0; s < ring.joints.size(); ++s)
+                {
+                    const auto p = transformPoint (outer, ring.joints[s]);
+                    const auto twinkle = 0.55f + 0.45f * std::sin (t * 2.6f + phase + (float) s * 1.7f + (float) k * 0.9f);
+                    const auto dotR = juce::jmax (1.0f, minDimension * 0.0032f) * scale
+                                      * (0.75f + 0.35f * ring.glow) * (0.85f + 0.20f * twinkle);
+
+                    g.setColour (mix (thread, juce::Colours::white, 0.3f).withAlpha (0.10f));
+                    g.fillEllipse (p.x - dotR * 2.2f, p.y - dotR * 2.2f, dotR * 4.4f, dotR * 4.4f);
+                    g.setColour (mix (thread, juce::Colours::white, 0.45f)
+                                     .withAlpha (0.55f + 0.35f * juce::jlimit (0.0f, 1.0f, twinkle)));
+                    g.fillEllipse (p.x - dotR, p.y - dotR, dotR * 2.0f, dotR * 2.0f);
+                }
+            }
+
+            const auto spokeColour = mix (col, juce::Colours::white, 0.4f);
+            g.setColour (spokeColour.withAlpha (0.32f + 0.25f * wedge.spokeGlow));
+            g.strokePath (wedge.spoke, roundedStroke (juce::jmax (0.5f, thickness * 0.5f)), outer);
+
+            if (innerOn)
+            {
+                g.setColour (spokeColour.withAlpha (0.24f + 0.22f * wedge.boundaryGlow));
+                g.strokePath (wedge.boundarySpoke, roundedStroke (juce::jmax (0.5f, thickness * 0.45f)), outer);
+
+                const auto rosetteColour = mix (col, juce::Colours::white, 0.52f);
+                g.setColour (rosetteColour.withAlpha (0.08f));
+                g.fillPath (wedge.rosette, outer);
+                g.setColour (rosetteColour.withAlpha (0.58f));
+                g.strokePath (wedge.rosette, roundedStroke (juce::jmax (0.5f, thickness * 0.45f)), outer);
+            }
+
+            for (size_t b = 0; b < wedge.beads.size(); ++b)
+            {
+                const auto p = transformPoint (outer, wedge.beads[b]);
+                const auto glow = juce::jlimit (0.0f, 1.0f, wedge.beadGlow[b]);
+                const auto twinkle = 0.5f + 0.5f * std::sin (t * 2.4f + phase + (float) b * 1.9f + (float) k * 1.1f);
+                const auto beadR = juce::jmax (1.1f, minDimension * 0.0042f) * scale
+                                   * (0.70f + 0.45f * glow + 0.18f * twinkle);
+                const auto beadColour = mix (col, juce::Colours::white, 0.5f);
+
+                g.setColour (beadColour.withAlpha (0.12f));
+                g.fillEllipse (p.x - beadR * 2.2f, p.y - beadR * 2.2f, beadR * 4.4f, beadR * 4.4f);
+                g.setColour (beadColour.withAlpha (0.65f + 0.3f * glow));
+                g.fillEllipse (p.x - beadR, p.y - beadR, beadR * 2.0f, beadR * 2.0f);
+            }
+        }
+
+        drawCoreGlow (centre, scale);
+    };
+
+    //==========================================================================
+    // 风格 4：水晶棱镜（三角形明暗切面 + 棱线高光 + 尖端星芒）
+    //==========================================================================
+    struct PrismFacet
+    {
+        juce::Path path;
+        juce::Point<float> centroid;
+        float glow = 0.0f;
+        float baseAlpha = 0.2f;
+        bool lit = true;
+    };
+
+    struct PrismWedge
+    {
+        std::vector<PrismFacet> facets;
+        juce::Path edges;
+        juce::Path ridges;
+        juce::Path innerEdges;
+        juce::Path innerRidges;
+        std::vector<juce::Point<float>> glints;
+        std::vector<float> glintGlow;
+    };
+
+    std::vector<PrismWedge> prismWedges ((size_t) segments);
+
+    if (style == 4)
+    {
+        const auto triangleCentroid = [] (juce::Point<float> a, juce::Point<float> b, juce::Point<float> c)
+        {
+            return juce::Point<float> ((a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f);
+        };
+
+        const auto addKite = [&] (PrismWedge& wedge, float centerAngle, float halfAngle, float rIn, float rOut,
+                                  float shoulderFrac, float glow)
+        {
+            const auto rSh = rIn + (rOut - rIn) * shoulderFrac;
+            const auto I = polar (centerAngle, rIn);
+            const auto O = polar (centerAngle, rOut);
+            const auto L = polar (centerAngle - halfAngle, rSh);
+            const auto R = polar (centerAngle + halfAngle, rSh);
+
+            PrismFacet lit;
+            lit.path.startNewSubPath (I.x, I.y);
+            lit.path.lineTo (L.x, L.y);
+            lit.path.lineTo (O.x, O.y);
+            lit.path.closeSubPath();
+            lit.centroid = triangleCentroid (I, L, O);
+            lit.glow = glow;
+            lit.lit = true;
+            lit.baseAlpha = 0.13f + 0.24f * glow;
+            wedge.facets.push_back (std::move (lit));
+
+            PrismFacet shade;
+            shade.path.startNewSubPath (I.x, I.y);
+            shade.path.lineTo (O.x, O.y);
+            shade.path.lineTo (R.x, R.y);
+            shade.path.closeSubPath();
+            shade.centroid = triangleCentroid (I, O, R);
+            shade.glow = glow;
+            shade.lit = false;
+            shade.baseAlpha = 0.10f + 0.16f * glow;
+            wedge.facets.push_back (std::move (shade));
+
+            wedge.edges.startNewSubPath (I.x, I.y);
+            wedge.edges.lineTo (L.x, L.y);
+            wedge.edges.lineTo (O.x, O.y);
+            wedge.edges.lineTo (R.x, R.y);
+            wedge.edges.lineTo (I.x, I.y);
+
+            wedge.ridges.startNewSubPath (I.x, I.y);
+            wedge.ridges.lineTo (O.x, O.y);
+
+            wedge.glints.push_back (O);
+            wedge.glintGlow.push_back (glow);
+        };
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto kPos = (float) k / (float) segments;
+            const auto mainBand = 0.12f + 0.66f * kPos;
+            const auto mainGlow = specAt (mainBand);
+            const auto boundaryBand = 0.12f + 0.66f * std::fmod (kPos + 0.5f / (float) segments, 1.0f);
+            const auto boundaryGlow = specAt (boundaryBand);
+            auto& wedge = prismWedges[(size_t) k];
+
+            const auto rInMain = maxReach * 0.10f;
+            const auto rOutMain = maxReach * (0.62f + 0.34f * mainGlow);
+            const auto shoulderMain = juce::jlimit (0.30f, 0.56f,
+                                                    0.42f + 0.10f * std::sin (t * 1.6f + kPos * twoPi + 0.6f));
+            const auto halfAngleMain = halfSector
+                                       * (0.56f + 0.10f * waveAmount * std::sin (t * 1.3f + kPos * 4.0f));
+            addKite (wedge, 0.0f, halfAngleMain, rInMain, rOutMain, shoulderMain, mainGlow);
+
+            const auto rOutBoundary = maxReach * (0.42f + 0.34f * boundaryGlow);
+            addKite (wedge, halfSector, halfSector * 0.46f, maxReach * 0.20f, rOutBoundary, 0.46f, boundaryGlow);
+
+            if (innerOn)
+            {
+                const auto rIn2 = rInMain + (rOutMain - rInMain) * 0.24f;
+                const auto rOut2 = rInMain + (rOutMain - rInMain) * 0.70f;
+                const auto rSh2 = rInMain + (rOutMain - rInMain) * 0.46f;
+                const auto half2 = halfAngleMain * 0.52f;
+                const auto I2 = polar (0.0f, rIn2);
+                const auto L2 = polar (-half2, rSh2);
+                const auto O2 = polar (0.0f, rOut2);
+                const auto R2 = polar (half2, rSh2);
+
+                wedge.innerEdges.startNewSubPath (I2.x, I2.y);
+                wedge.innerEdges.lineTo (L2.x, L2.y);
+                wedge.innerEdges.lineTo (O2.x, O2.y);
+                wedge.innerEdges.lineTo (R2.x, R2.y);
+                wedge.innerEdges.lineTo (I2.x, I2.y);
+
+                wedge.innerRidges.startNewSubPath (I2.x, I2.y);
+                wedge.innerRidges.lineTo (O2.x, O2.y);
+            }
+        }
+    }
+
+    const auto drawPrism = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        const auto instanceTransform = juce::AffineTransform::scale (scale)
+                                           .followedBy (juce::AffineTransform::translation (centre.x, centre.y));
+
+        for (int k = 0; k < segments; ++k)
+        {
+            const auto col = colourFor ((float) k / (float) segments);
+            auto& wedge = prismWedges[(size_t) k];
+            const auto angleBase = rotation + phase + twoPi * (float) k / (float) segments;
+            const auto outer = juce::AffineTransform::rotation (angleBase).followedBy (instanceTransform);
+
+            for (const auto& facet : wedge.facets)
+            {
+                const auto glow = juce::jlimit (0.0f, 1.0f, facet.glow);
+                const auto fillCol = facet.lit ? mix (col, juce::Colours::white, 0.42f)
+                                               : mix (col, juce::Colours::black, 0.35f);
+                const auto alpha = facet.lit ? juce::jlimit (0.0f, 0.9f, facet.baseAlpha * (0.80f + 0.45f * glow) + 0.08f * trebleNow)
+                                             : juce::jlimit (0.0f, 0.9f, facet.baseAlpha * (0.75f + 0.40f * glow));
+
+                g.setColour (fillCol.withAlpha (alpha));
+                g.fillPath (facet.path, outer);
+
+                if (rippleOn)
+                {
+                    const auto pulseScale = 0.72f + 0.055f * std::sin (t * 2.4f + facet.centroid.x * 0.02f
+                                                                        + facet.centroid.y * 0.02f + phase);
+                    const auto echo = juce::AffineTransform::translation (-facet.centroid.x, -facet.centroid.y)
+                                          .scaled (pulseScale)
+                                          .translated (facet.centroid.x, facet.centroid.y)
+                                          .followedBy (outer);
+
+                    g.setColour (mix (col, juce::Colours::white, 0.62f).withAlpha (0.14f + 0.32f * glow));
+                    g.strokePath (facet.path, roundedStroke (juce::jmax (0.5f, thickness * 0.45f)), echo);
+                }
+            }
+
+            const auto wedgeGlow = wedge.facets.empty() ? 0.0f : wedge.facets.front().glow;
+
+            g.setColour (col.withAlpha (0.09f + 0.06f * wedgeGlow));
+            g.strokePath (wedge.edges, roundedStroke (thickness, 3.0f), outer);
+
+            g.setColour (mix (col, juce::Colours::white, 0.5f).withAlpha (0.80f));
+            g.strokePath (wedge.edges, roundedStroke (juce::jmax (0.6f, thickness * 0.85f)), outer);
+
+            g.setColour (mix (col, juce::Colours::white, 0.68f).withAlpha (0.55f + 0.25f * trebleNow));
+            g.strokePath (wedge.ridges, roundedStroke (juce::jmax (0.5f, thickness * 0.55f)), outer);
+
+            if (innerOn)
+            {
+                g.setColour (mix (col, juce::Colours::white, 0.55f).withAlpha (0.34f));
+                g.strokePath (wedge.innerEdges, roundedStroke (juce::jmax (0.5f, thickness * 0.5f)), outer);
+                g.setColour (mix (col, juce::Colours::white, 0.7f).withAlpha (0.40f));
+                g.strokePath (wedge.innerRidges, roundedStroke (juce::jmax (0.45f, thickness * 0.45f)), outer);
+            }
+
+            for (size_t i = 0; i < wedge.glints.size(); ++i)
+            {
+                const auto p = transformPoint (outer, wedge.glints[i]);
+                const auto glow = juce::jlimit (0.0f, 1.0f, wedge.glintGlow[i]);
+                const auto glintR = juce::jmax (1.2f, minDimension * 0.0030f) * scale
+                                    * (0.70f + 0.90f * glow + 0.60f * trebleNow);
+                const auto glintAlpha = juce::jlimit (0.0f, 1.0f, 0.35f + 0.45f * glow + 0.20f * trebleNow);
+                const auto rayWidth = juce::jmax (0.5f, thickness * 0.35f) * scale;
+
+                g.setColour (juce::Colours::white.withAlpha (0.10f * glintAlpha));
+                g.fillEllipse (p.x - glintR * 2.5f, p.y - glintR * 2.5f, glintR * 5.0f, glintR * 5.0f);
+                g.setColour (mix (col, juce::Colours::white, 0.75f).withAlpha (glintAlpha));
+                g.fillEllipse (p.x - glintR, p.y - glintR, glintR * 2.0f, glintR * 2.0f);
+                g.setColour (juce::Colours::white.withAlpha (glintAlpha * 0.7f));
+                g.drawLine (p.x - glintR * 2.2f, p.y, p.x + glintR * 2.2f, p.y, rayWidth);
+                g.drawLine (p.x, p.y - glintR * 2.2f, p.x, p.y + glintR * 2.2f, rayWidth);
+            }
+        }
+
+        // 水晶棱镜的中心光核：随旋转变换的菱形切面
+        if (coreOn)
+        {
+            const auto coreRadius = maxReach * 0.085f * scale;
+            const auto coreDir = rotation + phase;
+            juce::Path diamond;
+
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto p = juce::Point<float> (centre.x + std::cos (coreDir + juce::MathConstants<float>::halfPi * (float) i) * coreRadius,
+                                                   centre.y + std::sin (coreDir + juce::MathConstants<float>::halfPi * (float) i) * coreRadius);
+
+                if (i == 0)
+                    diamond.startNewSubPath (p.x, p.y);
+                else
+                    diamond.lineTo (p.x, p.y);
+            }
+
+            diamond.closeSubPath();
+
+            g.setColour (colour.withAlpha (0.12f));
+            g.fillEllipse (centre.x - coreRadius * 2.4f, centre.y - coreRadius * 2.4f,
+                           coreRadius * 4.8f, coreRadius * 4.8f);
+            g.setColour (mix (colour, juce::Colours::white, 0.35f).withAlpha (0.28f));
+            g.fillPath (diamond);
+            g.setColour (juce::Colours::white.withAlpha (0.70f));
+            g.fillPath (diamond);
+
+            juce::Path innerDiamond;
+
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto p = juce::Point<float> (centre.x + std::cos (coreDir + juce::MathConstants<float>::halfPi * (float) i) * coreRadius * 0.45f,
+                                                   centre.y + std::sin (coreDir + juce::MathConstants<float>::halfPi * (float) i) * coreRadius * 0.45f);
+
+                if (i == 0)
+                    innerDiamond.startNewSubPath (p.x, p.y);
+                else
+                    innerDiamond.lineTo (p.x, p.y);
+            }
+
+            innerDiamond.closeSubPath();
+            g.setColour (colour.withAlpha (0.85f));
+            g.fillPath (innerDiamond);
+        }
+    };
+
+    //==========================================================================
+    // 实例绘制入口与多实例布局
+    //==========================================================================
+    const auto drawInstance = [&] (juce::Point<float> centre, float scale, float phase)
+    {
+        if (ringsOn)
+            drawRings (centre, scale, phase);
+
+        switch (style)
+        {
+            case 1: drawMirror (centre, scale, phase); break;
+            case 2: drawStainedGlass (centre, scale, phase); break;
+            case 3: drawLace (centre, scale, phase); break;
+            case 4: drawPrism (centre, scale, phase); break;
+            default: drawClassic (centre, scale, phase); break;
+        }
+
+        if (sparkOn)
+            drawSparks (centre, scale, phase);
+    };
+
+    if (! multiOn)
+    {
+        multiActive = false;
+        const auto centre = juce::Point<float> (w * juce::jlimit (0.0f, 1.0f, param ("posX", 0.5f)),
+                                                h * juce::jlimit (0.0f, 1.0f, param ("posY", 0.5f)));
+        drawInstance (centre, 1.0f, 0.0f);
+        return;
+    }
+
+    // 每次从关闭切换到开启时换一个新种子，让多实例重新随机分布；导出克隆会复制种子与布局
+    if (! multiActive)
+    {
+        multiActive = true;
+        layoutSeed = static_cast<std::uint64_t> (juce::Random::getSystemRandom().nextInt64());
+        layoutCache.valid = false;
+    }
+
+    ensureMultiLayout (context.width, context.height, instanceCount, baseRadius, petalLength, thickness, bassPulse);
+
+    for (const auto& instance : layoutCache.instances)
+        drawInstance (instance.centre, instance.scale, instance.phase);
 }
 
 //==============================================================================

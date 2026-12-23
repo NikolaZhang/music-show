@@ -11,7 +11,7 @@ namespace ms
 {
 
 //==============================================================================
-/** 背景模式分段选择器：无背景 / 自定义颜色 / 背景图。 */
+/** 背景模式分段选择器：无背景 / 自定义颜色 / 背景图 / 视频背景。 */
 class BackgroundModeSelector final : public juce::Component
 {
 public:
@@ -29,7 +29,8 @@ public:
         {
             { Theme::BackgroundMode::none,     IconGlyph::bgNone,   "无背景",     "无背景：透明画布（预览以棋盘格示意），可导出透明视频" },
             { Theme::BackgroundMode::gradient, IconGlyph::bgColour, "自定义颜色", "自定义颜色：使用主题的顶部 / 底部颜色渐变作为背景" },
-            { Theme::BackgroundMode::image,    IconGlyph::bgImage,  "背景图",     "背景图：使用所选图片作为背景，可调节明暗" }
+            { Theme::BackgroundMode::image,    IconGlyph::bgImage,  "背景图",     "背景图：使用所选图片作为背景，可调节明暗" },
+            { Theme::BackgroundMode::video,    IconGlyph::bgVideo,  "视频背景",   "视频背景：循环播放所选视频作为背景，可调节明暗（实时预览需要 ffmpeg）" }
         };
 
         for (const auto& entry : entries)
@@ -173,7 +174,7 @@ MainComponent::MainComponent()
 
     statusLabel.setFont (uiFont (11.0f));
     statusLabel.setColour (juce::Label::textColourId, ui::textMuted());
-    statusLabel.setText ("拖拽音频文件到左侧播放列表，或点击「添加音乐」。", juce::dontSendNotification);
+    statusLabel.setText ("拖拽音频文件或文件夹到左侧播放列表，或点击「添加音乐」/「添加文件夹」。", juce::dontSendNotification);
 
     positionSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     positionSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -279,6 +280,11 @@ MainComponent::MainComponent()
             unloadTrack();
     };
 
+    playlistPanel.onStatusMessage = [this] (const juce::String& message)
+    {
+        setStatus (message);
+    };
+
     for (auto* component : { static_cast<juce::Component*> (&canvas),
                              static_cast<juce::Component*> (&playlistPanel),
                              static_cast<juce::Component*> (&layerPanel),
@@ -311,11 +317,24 @@ MainComponent::MainComponent()
     // 先加载并注册自定义弹幕图层，再恢复上次会话（会话里可能包含保存的弹幕层）
     DanmakuStore::getInstance();
 
-    if (presetStore.loadLastSession (theme, renderer))
-    {
+    const auto appearanceRestored = presetStore.loadLastSession (theme, renderer);
+
+    if (appearanceRestored)
         renderer.invalidateBackgroundCache();
+
+    // 恢复上次的播放列表与上次选中的曲目（只加载不自动播放，等待用户按播放键）
+    const auto restoredTrack = playlistPanel.restoreLastState();
+
+    if (restoredTrack.existsAsFile())
+        loadTrack (restoredTrack, false);
+
+    if (appearanceRestored)
         setStatus ("已恢复上次的外观配置。");
-    }
+
+    if (restoredTrack.existsAsFile() && audio.hasFile())
+        setStatus ("已加载上次的音乐：" + audio.getTrackTitle() + "（按播放键继续）。");
+    else if (playlistPanel.getNumFiles() > 0)
+        setStatus ("已恢复上次的播放列表（" + juce::String (playlistPanel.getNumFiles()) + " 首），双击曲目开始播放。");
 
     syncBackgroundModeUi();
     refreshPresetList();
@@ -405,6 +424,12 @@ void MainComponent::setBackgroundMode (Theme::BackgroundMode mode, bool announce
                 setStatus (theme.backgroundImage.existsAsFile()
                              ? "背景模式：背景图 · " + theme.backgroundImage.getFileName()
                              : "背景模式：背景图（尚未选择图片，请在「外观」中选择，未选择时回退为渐变）。");
+                break;
+
+            case Theme::BackgroundMode::video:
+                setStatus (theme.backgroundVideo.existsAsFile()
+                             ? "背景模式：视频背景 · " + theme.backgroundVideo.getFileName()
+                             : "背景模式：视频背景（尚未选择视频，请在「外观」中选择，未选择时回退为渐变）。");
                 break;
 
             case Theme::BackgroundMode::gradient:
@@ -647,11 +672,11 @@ void MainComponent::timerCallback()
 
 void MainComponent::openFile (const juce::File& file)
 {
-    if (file.existsAsFile())
+    if (file.existsAsFile() || file.isDirectory())
         playlistPanel.addFiles (juce::StringArray (file.getFullPathName()), true);
 }
 
-void MainComponent::loadAndPlay (const juce::File& file)
+void MainComponent::loadTrack (const juce::File& file, bool playAfterLoad)
 {
     juce::String error;
 
@@ -664,11 +689,27 @@ void MainComponent::loadAndPlay (const juce::File& file)
     analyzer.prepare (audio.getSampleRate(), 96);
     playlistPanel.setCurrentFile (file);
     positionSlider.setValue (0.0, juce::dontSendNotification);
-    audio.play();
-    wasPlaying = true;
-    playButton.setGlyph (IconGlyph::pause);
-    setStatus ("正在播放：" + audio.getTrackTitle());
+    wasPlaying = false;
+
+    if (playAfterLoad)
+    {
+        audio.play();
+        wasPlaying = true;
+        playButton.setGlyph (IconGlyph::pause);
+        setStatus ("正在播放：" + audio.getTrackTitle());
+    }
+    else
+    {
+        playButton.setGlyph (IconGlyph::play);
+        setStatus ("已加载：" + audio.getTrackTitle() + "（按播放键继续）");
+    }
+
     updateTransportDisplay();
+}
+
+void MainComponent::loadAndPlay (const juce::File& file)
+{
+    loadTrack (file, true);
 }
 
 void MainComponent::unloadTrack()
@@ -754,7 +795,7 @@ void MainComponent::openAppearanceDialog()
         safeThis->repaint();
     });
 
-    content->setSize (560, 620);
+    content->setSize (620, 620);
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (content);

@@ -121,18 +121,22 @@ std::unique_ptr<VisualizerRenderer> VisualizerRenderer::createClone() const
 }
 
 void VisualizerRenderer::paintBackground (juce::Graphics& g, int width, int height,
-                                          const Theme& theme, const juce::Image* backgroundImage)
+                                          const Theme& theme, const juce::Image* backgroundImage,
+                                          const juce::Image* backgroundVideoFrame)
 {
     const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
 
-    // 只有“背景图”模式下才绘制图片；其余模式（含无背景在非透明导出时的回退）使用主题渐变。
+    // 只有“视频背景 / 背景图”模式下才绘制媒体画面；其余模式（含媒体帧缺失时的回退）使用主题渐变。
+    const bool useVideo = theme.backgroundMode == Theme::BackgroundMode::video
+                            && backgroundVideoFrame != nullptr && backgroundVideoFrame->isValid();
     const bool useImage = theme.backgroundMode == Theme::BackgroundMode::image
                             && backgroundImage != nullptr && backgroundImage->isValid();
+    const juce::Image* media = useVideo ? backgroundVideoFrame : (useImage ? backgroundImage : nullptr);
 
-    if (useImage)
+    if (media != nullptr)
     {
-        const auto imageWidth = (float) backgroundImage->getWidth();
-        const auto imageHeight = (float) backgroundImage->getHeight();
+        const auto imageWidth = (float) media->getWidth();
+        const auto imageHeight = (float) media->getHeight();
         const auto scale = juce::jmax (bounds.getWidth() / imageWidth, bounds.getHeight() / imageHeight);
         const auto drawWidth = imageWidth * scale;
         const auto drawHeight = imageHeight * scale;
@@ -140,11 +144,14 @@ void VisualizerRenderer::paintBackground (juce::Graphics& g, int width, int heig
                                              (bounds.getHeight() - drawHeight) * 0.5f,
                                              drawWidth, drawHeight);
 
-        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-        g.drawImage (*backgroundImage, target);
+        // 背景视频每帧都要放大，使用中等重采样质量平衡清晰度与帧率
+        g.setImageResamplingQuality (useVideo ? juce::Graphics::mediumResamplingQuality
+                                              : juce::Graphics::highResamplingQuality);
+        g.drawImage (*media, target);
 
-        // 背景图明暗：0 时保留图片原始亮度，数值越大越暗
-        const auto scrim = juce::jlimit (0.0f, 1.0f, theme.backgroundImageOpacity);
+        // 背景明暗：0 时保留原始亮度，数值越大越暗
+        const auto scrim = juce::jlimit (0.0f, 1.0f, useVideo ? theme.backgroundVideoOpacity
+                                                              : theme.backgroundImageOpacity);
 
         g.setColour (juce::Colours::black.withAlpha (scrim * 0.7f));
         g.fillRect (bounds);
@@ -175,7 +182,8 @@ void VisualizerRenderer::render (juce::Graphics& g,
                                  float deltaSeconds,
                                  float progress,
                                  const Theme& theme,
-                                 const juce::Image* backgroundImage)
+                                 const juce::Image* backgroundImage,
+                                 const juce::Image* backgroundVideoFrame)
 {
     if (width <= 0 || height <= 0)
         return;
@@ -188,10 +196,14 @@ void VisualizerRenderer::render (juce::Graphics& g,
         composite.setBackupEnabled (false);
     }
 
+    const bool videoFrameValid = backgroundVideoFrame != nullptr && backgroundVideoFrame->isValid();
+
     // 不透明背景会完整覆盖合成缓冲，无需额外清空；仅在透明模式或背景可能带透明度时才清空
     const auto backgroundIsOpaque = ! transparentBackground
         && (theme.backgroundMode == Theme::BackgroundMode::image
                 ? (backgroundImage != nullptr && backgroundImage->isValid() && ! backgroundImage->hasAlphaChannel())
+            : theme.backgroundMode == Theme::BackgroundMode::video
+                ? videoFrameValid
                 : (theme.backgroundTop.isOpaque() && theme.backgroundBottom.isOpaque()));
 
     if (! backgroundIsOpaque)
@@ -199,7 +211,8 @@ void VisualizerRenderer::render (juce::Graphics& g,
 
     const auto hasContent = ! layers.empty()
                              || (theme.backgroundMode == Theme::BackgroundMode::image
-                                 && backgroundImage != nullptr && backgroundImage->isValid());
+                                 && backgroundImage != nullptr && backgroundImage->isValid())
+                             || (theme.backgroundMode == Theme::BackgroundMode::video && videoFrameValid);
 
     // ============ 第一阶段：背景 + 图层 ============
     // Direct2D 的原生 Image 同一时刻只允许一个 Graphics 作为目标。
@@ -213,17 +226,25 @@ void VisualizerRenderer::render (juce::Graphics& g,
         // 背景
         if (! transparentBackground)
         {
-            if (! backgroundCache.isValid()
-                || backgroundCache.getWidth() != width
-                || backgroundCache.getHeight() != height)
+            if (theme.backgroundMode == Theme::BackgroundMode::video)
             {
-                backgroundCache = juce::Image (juce::Image::ARGB, width, height, true);
-                juce::Graphics bg (backgroundCache);
-                paintBackground (bg, width, height, theme, backgroundImage);
+                // 视频背景逐帧变化，不能复用静态背景缓存，直接绘制到合成缓冲
+                paintBackground (cg, width, height, theme, backgroundImage, backgroundVideoFrame);
             }
+            else
+            {
+                if (! backgroundCache.isValid()
+                    || backgroundCache.getWidth() != width
+                    || backgroundCache.getHeight() != height)
+                {
+                    backgroundCache = juce::Image (juce::Image::ARGB, width, height, true);
+                    juce::Graphics bg (backgroundCache);
+                    paintBackground (bg, width, height, theme, backgroundImage, nullptr);
+                }
 
-            cg.setColour (juce::Colours::white);
-            cg.drawImageAt (backgroundCache, 0, 0);
+                cg.setColour (juce::Colours::white);
+                cg.drawImageAt (backgroundCache, 0, 0);
+            }
         }
 
         // 图层

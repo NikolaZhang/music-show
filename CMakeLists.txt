@@ -22,6 +22,9 @@ target_sources(MusicShow PRIVATE
     Source/Core/SampleFifo.cpp
     Source/Core/SpectrumAnalyzer.cpp
     Source/Core/PresetStore.cpp
+    Source/Core/VideoBackground.cpp
+    Source/Core/EffectPresetStore.cpp
+    Source/Core/PlaylistStore.cpp
     Source/Core/DanmakuStore.cpp
     Source/Audio/AudioEngine.cpp
     Source/Visual/VisualizerLayer.cpp

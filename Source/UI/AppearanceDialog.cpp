@@ -186,40 +186,40 @@ public:
         g.drawRoundedRectangle (bounds.reduced (0.5f), radius, selected ? 1.4f : 1.0f);
 
         // 图标胶囊
-        const auto chip = juce::Rectangle<float> (30.0f, 30.0f).withPosition (bounds.getX() + 12.0f, bounds.getY() + 15.0f);
+        const auto chip = juce::Rectangle<float> (28.0f, 28.0f).withPosition (bounds.getX() + 9.0f, bounds.getY() + 16.0f);
         g.setColour (selected ? ui::accent().withAlpha (0.20f) : juce::Colours::white.withAlpha (0.06f));
-        g.fillRoundedRectangle (chip, 9.0f);
+        g.fillRoundedRectangle (chip, 8.5f);
         g.setColour (selected ? ui::accentBright() : ui::textSecondary());
-        g.fillPath (createIconPath (glyph, chip.reduced (7.0f)));
+        g.fillPath (createIconPath (glyph, chip.reduced (6.5f)));
 
-        const auto textX = chip.getRight() + 9.0f;
-        const auto textWidth = juce::jmax (0.0f, bounds.getRight() - textX - 10.0f);
+        const auto textX = chip.getRight() + 8.0f;
+        const auto textWidth = juce::jmax (0.0f, bounds.getRight() - textX - 18.0f);
 
         g.setColour (ui::textPrimary());
         g.setFont (uiFont (12.5f, true));
-        g.drawText (title,
-                    juce::Rectangle<float> (textX, bounds.getY() + 14.0f, textWidth, 18.0f),
-                    juce::Justification::centredLeft, false);
+        g.drawFittedText (title,
+                          juce::Rectangle<float> (textX, bounds.getY() + 13.0f, textWidth, 18.0f).toNearestInt(),
+                          juce::Justification::centredLeft, 1, 0.8f);
 
         g.setColour (selected ? juce::Colour (0xffb9cde4) : ui::textMuted());
         g.setFont (uiFont (10.5f));
         g.drawFittedText (description,
-                          juce::Rectangle<float> (textX, bounds.getY() + 33.0f, textWidth, 38.0f).toNearestInt(),
-                          juce::Justification::topLeft, 2);
+                          juce::Rectangle<float> (textX, bounds.getY() + 32.0f, textWidth, 44.0f).toNearestInt(),
+                          juce::Justification::topLeft, 3, 0.85f);
 
         if (selected)
         {
-            const auto dot = juce::Rectangle<float> (16.0f, 16.0f)
-                                 .withCentre ({ bounds.getRight() - 15.0f, bounds.getY() + 15.0f });
+            const auto dot = juce::Rectangle<float> (15.0f, 15.0f)
+                                 .withCentre ({ bounds.getRight() - 11.5f, bounds.getY() + 11.5f });
             g.setColour (ui::accent());
             g.fillEllipse (dot);
 
             juce::Path check;
-            check.startNewSubPath (dot.getX() + 4.2f, dot.getCentreY() + 0.2f);
-            check.lineTo (dot.getCentreX() - 0.6f, dot.getBottom() - 4.4f);
-            check.lineTo (dot.getRight() - 4.0f, dot.getY() + 4.6f);
+            check.startNewSubPath (dot.getX() + 3.9f, dot.getCentreY() + 0.2f);
+            check.lineTo (dot.getCentreX() - 0.6f, dot.getBottom() - 4.1f);
+            check.lineTo (dot.getRight() - 3.7f, dot.getY() + 4.3f);
             g.setColour (juce::Colour (0xff04272f));
-            g.strokePath (check, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (check, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
@@ -239,7 +239,7 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     titleLabel.setFont (uiFont (19.0f, true));
     titleLabel.setColour (juce::Label::textColourId, ui::textPrimary());
 
-    subtitleLabel.setText ("调整画布背景模式、主题色彩与画面叠加信息，修改即时生效。", juce::dontSendNotification);
+    subtitleLabel.setText ("调整画布背景模式（含视频背景）、主题色彩与画面叠加信息，修改即时生效。", juce::dontSendNotification);
     subtitleLabel.setFont (uiFont (11.5f));
     subtitleLabel.setColour (juce::Label::textColourId, ui::textMuted());
 
@@ -253,13 +253,15 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     backgroundSectionLabel.setText ("背景设置", juce::dontSendNotification);
     coloursSectionLabel.setText ("主题色彩", juce::dontSendNotification);
 
-    noneModeButton = std::make_unique<ModeCardButton> ("无背景", "无背景", "透明画布，可导出透明视频", IconGlyph::bgNone);
-    gradientModeButton = std::make_unique<ModeCardButton> ("自定义颜色", "自定义颜色", "顶部与底部双色渐变", IconGlyph::bgColour);
-    imageModeButton = std::make_unique<ModeCardButton> ("背景图", "背景图", "图片背景与明暗遮罩", IconGlyph::bgImage);
+    noneModeButton = std::make_unique<ModeCardButton> ("无背景", "无背景", "透明画布\n可导出透明视频", IconGlyph::bgNone);
+    gradientModeButton = std::make_unique<ModeCardButton> ("自定义颜色", "自定义颜色", "顶部与底部\n双色渐变", IconGlyph::bgColour);
+    imageModeButton = std::make_unique<ModeCardButton> ("背景图", "背景图", "图片背景\n与明暗遮罩", IconGlyph::bgImage);
+    videoModeButton = std::make_unique<ModeCardButton> ("视频背景", "视频背景", "循环播放视频\n作为背景", IconGlyph::bgVideo);
 
     noneModeButton->onClick = [this] { setMode (Theme::BackgroundMode::none); };
     gradientModeButton->onClick = [this] { setMode (Theme::BackgroundMode::gradient); };
     imageModeButton->onClick = [this] { setMode (Theme::BackgroundMode::image); };
+    videoModeButton->onClick = [this] { setMode (Theme::BackgroundMode::video); };
 
     topColourButton = std::make_unique<ThemeColourButton> ("顶部颜色", theme.backgroundTop);
     bottomColourButton = std::make_unique<ThemeColourButton> ("底部颜色", theme.backgroundBottom);
@@ -279,11 +281,11 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     chooseBackgroundButton.setIconSize (15.0f);
     chooseBackgroundButton.setLabelFontHeight (11.5f);
     chooseBackgroundButton.setTooltip ("选择背景图片（支持 PNG / JPG / BMP / WebP）");
-    chooseBackgroundButton.onClick = [this] { chooseBackgroundImage(); };
+    chooseBackgroundButton.onClick = [this] { chooseBackgroundMedia(); };
 
     clearBackgroundButton.setIconSize (16.0f);
     clearBackgroundButton.setTooltip ("清除背景图片（不改变当前背景模式）");
-    clearBackgroundButton.onClick = [this] { clearBackgroundImage(); };
+    clearBackgroundButton.onClick = [this] { clearBackgroundMedia(); };
 
     opacityLabel.setText ("背景图明暗", juce::dontSendNotification);
     opacityLabel.setFont (uiFont (12.0f));
@@ -296,7 +298,12 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     opacitySlider.setTooltip ("调节背景图的整体明暗：数值越大画面越暗，0 为图片原始亮度。仅影响显示效果，不改变图片文件本身。");
     opacitySlider.onValueChange = [this]
     {
-        theme.backgroundImageOpacity = (float) opacitySlider.getValue();
+        // 图片与视频共用同一组明暗控件，按当前模式写回对应参数
+        if (theme.backgroundMode == Theme::BackgroundMode::video)
+            theme.backgroundVideoOpacity = (float) opacitySlider.getValue();
+        else
+            theme.backgroundImageOpacity = (float) opacitySlider.getValue();
+
         notifyChanged();
     };
 
@@ -325,6 +332,7 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
                              static_cast<juce::Component*> (noneModeButton.get()),
                              static_cast<juce::Component*> (gradientModeButton.get()),
                              static_cast<juce::Component*> (imageModeButton.get()),
+                             static_cast<juce::Component*> (videoModeButton.get()),
                              static_cast<juce::Component*> (&backgroundSectionLabel),
                              static_cast<juce::Component*> (topColourButton.get()),
                              static_cast<juce::Component*> (bottomColourButton.get()),
@@ -404,13 +412,15 @@ void AppearanceDialog::resized()
 
     auto modeRow = area.removeFromTop (modeCardHeight);
     const auto cardGap = 10;
-    const auto cardWidth = (modeRow.getWidth() - cardGap * 2) / 3;
+    const auto cardWidth = (modeRow.getWidth() - cardGap * 3) / 4;
 
     noneModeButton->setBounds (modeRow.removeFromLeft (cardWidth));
     modeRow.removeFromLeft (cardGap);
     gradientModeButton->setBounds (modeRow.removeFromLeft (cardWidth));
     modeRow.removeFromLeft (cardGap);
     imageModeButton->setBounds (modeRow.removeFromLeft (cardWidth));
+    modeRow.removeFromLeft (cardGap);
+    videoModeButton->setBounds (modeRow.removeFromLeft (cardWidth));
 
     area.removeFromTop (20);
 
@@ -430,7 +440,7 @@ void AppearanceDialog::resized()
         bottomColourButton->setBounds (panel.getX() + cardW + gap, y, cardW, colourCardHeight);
     }
 
-    // 背景图控件（仅「背景图」模式显示）
+    // 背景图 / 视频背景控件（两种模式共用同一布局）
     {
         auto imageArea = backgroundPanelBounds.reduced (12, 18);
         auto imageRow = imageArea.removeFromTop (28);
@@ -483,18 +493,40 @@ void AppearanceDialog::updateModeUi()
     noneModeButton->setToggleState (mode == Theme::BackgroundMode::none, juce::dontSendNotification);
     gradientModeButton->setToggleState (mode == Theme::BackgroundMode::gradient, juce::dontSendNotification);
     imageModeButton->setToggleState (mode == Theme::BackgroundMode::image, juce::dontSendNotification);
+    videoModeButton->setToggleState (mode == Theme::BackgroundMode::video, juce::dontSendNotification);
 
     const auto isGradient = mode == Theme::BackgroundMode::gradient;
     const auto isImage = mode == Theme::BackgroundMode::image;
+    const auto isVideo = mode == Theme::BackgroundMode::video;
+    const auto showMediaControls = isImage || isVideo;
 
     topColourButton->setVisible (isGradient);
     bottomColourButton->setVisible (isGradient);
 
-    imageFileLabel.setVisible (isImage);
-    chooseBackgroundButton.setVisible (isImage);
-    clearBackgroundButton.setVisible (isImage);
-    opacityLabel.setVisible (isImage);
-    opacitySlider.setVisible (isImage);
+    imageFileLabel.setVisible (showMediaControls);
+    chooseBackgroundButton.setVisible (showMediaControls);
+    clearBackgroundButton.setVisible (showMediaControls);
+    opacityLabel.setVisible (showMediaControls);
+    opacitySlider.setVisible (showMediaControls);
+
+    if (isVideo)
+    {
+        chooseBackgroundButton.setLabelText ("选择视频");
+        chooseBackgroundButton.setTooltip ("选择背景视频（支持 ffmpeg 可解码的 MP4 / MOV / WebM / MKV / AVI 等格式）");
+        clearBackgroundButton.setTooltip ("清除背景视频（不改变当前背景模式）");
+        opacityLabel.setText ("视频明暗", juce::dontSendNotification);
+        opacitySlider.setTooltip ("调节背景视频的整体明暗：数值越大画面越暗，0 为视频原始亮度。仅影响显示效果，不改变视频文件本身。");
+        opacitySlider.setValue (theme.backgroundVideoOpacity, juce::dontSendNotification);
+    }
+    else if (isImage)
+    {
+        chooseBackgroundButton.setLabelText ("选择图片");
+        chooseBackgroundButton.setTooltip ("选择背景图片（支持 PNG / JPG / BMP / WebP）");
+        clearBackgroundButton.setTooltip ("清除背景图片（不改变当前背景模式）");
+        opacityLabel.setText ("背景图明暗", juce::dontSendNotification);
+        opacitySlider.setTooltip ("调节背景图的整体明暗：数值越大画面越暗，0 为图片原始亮度。仅影响显示效果，不改变图片文件本身。");
+        opacitySlider.setValue (theme.backgroundImageOpacity, juce::dontSendNotification);
+    }
 
     refreshBackgroundSummary();
     repaint();
@@ -502,6 +534,18 @@ void AppearanceDialog::updateModeUi()
 
 void AppearanceDialog::refreshBackgroundSummary()
 {
+    if (theme.backgroundMode == Theme::BackgroundMode::video)
+    {
+        const auto hasVideo = theme.backgroundVideo.existsAsFile();
+
+        imageFileLabel.setText (hasVideo ? theme.backgroundVideo.getFileName()
+                                         : juce::String ("尚未选择视频（预览将回退为自定义颜色渐变）"),
+                                juce::dontSendNotification);
+        imageFileLabel.setColour (juce::Label::textColourId, hasVideo ? ui::textPrimary() : ui::textMuted());
+        clearBackgroundButton.setEnabled (hasVideo);
+        return;
+    }
+
     const auto hasImage = theme.backgroundImage.existsAsFile();
 
     if (hasImage)
@@ -513,17 +557,22 @@ void AppearanceDialog::refreshBackgroundSummary()
     clearBackgroundButton.setEnabled (hasImage);
 }
 
-void AppearanceDialog::chooseBackgroundImage()
+void AppearanceDialog::chooseBackgroundMedia()
 {
-    fileChooser = std::make_unique<juce::FileChooser> ("选择背景图片",
-                                                       juce::File::getSpecialLocation (juce::File::userPicturesDirectory),
-                                                       "*.png;*.jpg;*.jpeg;*.bmp;*.webp");
+    const bool forVideo = theme.backgroundMode == Theme::BackgroundMode::video;
+
+    fileChooser = std::make_unique<juce::FileChooser> (
+        forVideo ? "选择背景视频" : "选择背景图片",
+        juce::File::getSpecialLocation (forVideo ? juce::File::userMoviesDirectory
+                                                 : juce::File::userPicturesDirectory),
+        forVideo ? "*.mp4;*.mov;*.m4v;*.webm;*.mkv;*.avi;*.wmv;*.flv;*.mpg;*.mpeg;*.ts"
+                 : "*.png;*.jpg;*.jpeg;*.bmp;*.webp");
 
     auto safeThis = juce::Component::SafePointer<AppearanceDialog> (this);
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                                 | juce::FileBrowserComponent::canSelectFiles,
-                              [safeThis] (const juce::FileChooser& chooser)
+                              [safeThis, forVideo] (const juce::FileChooser& chooser)
     {
         if (safeThis == nullptr)
             return;
@@ -532,16 +581,24 @@ void AppearanceDialog::chooseBackgroundImage()
 
         if (file.existsAsFile())
         {
-            safeThis->theme.backgroundImage = file;
+            if (forVideo)
+                safeThis->theme.backgroundVideo = file;
+            else
+                safeThis->theme.backgroundImage = file;
+
             safeThis->refreshBackgroundSummary();
             safeThis->notifyChanged();
         }
     });
 }
 
-void AppearanceDialog::clearBackgroundImage()
+void AppearanceDialog::clearBackgroundMedia()
 {
-    theme.backgroundImage = juce::File();
+    if (theme.backgroundMode == Theme::BackgroundMode::video)
+        theme.backgroundVideo = juce::File();
+    else
+        theme.backgroundImage = juce::File();
+
     refreshBackgroundSummary();
     notifyChanged();
 }

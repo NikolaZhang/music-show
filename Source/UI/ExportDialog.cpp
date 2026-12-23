@@ -116,9 +116,9 @@ ExportDialog::ExportDialog (const juce::File& file,
     ffmpegEditor.setFont (uiFont (12.5f));
     ffmpegEditor.setText ("ffmpeg");
 
-    hintLabel.setText ("需要系统已安装 ffmpeg 并可在 PATH 中调用；也可填写 ffmpeg.exe 的完整路径。\n"
-                       "MOV/WebM 始终导出透明背景（含 Alpha 通道），普通播放器会显示黑底，请用支持透明的剪辑软件或浏览器查看；\n"
-                       "MP4 不支持透明，透明模式会自动以自定义颜色渐变铺底。",
+    hintLabel.setText ("需要系统已安装 ffmpeg 并在 PATH 中可调用，也可填写 ffmpeg.exe 完整路径。\n"
+                       "MOV/WebM 始终导出透明背景（忽略当前背景）；MP4 不支持透明，按当前画布背景渲染：\n"
+                       "视频背景使用所选视频，未选择或无背景时以自定义颜色渐变铺底。",
                        juce::dontSendNotification);
     hintLabel.setFont (uiFont (11.0f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8090a8));
@@ -393,7 +393,9 @@ void ExportDialog::startExport()
 
     if (background.existsAsFile())
         settings.theme.backgroundMode = Theme::BackgroundMode::image;
-    else if (settings.theme.backgroundMode == Theme::BackgroundMode::image)
+    else if (settings.theme.backgroundMode == Theme::BackgroundMode::image
+             || (settings.theme.backgroundMode == Theme::BackgroundMode::video
+                 && ! settings.theme.backgroundVideo.existsAsFile()))
         settings.theme.backgroundMode = Theme::BackgroundMode::gradient;
 
     settings.renderer = renderer.createClone();

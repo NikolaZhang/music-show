@@ -225,6 +225,24 @@ juce::Path createIconPath (IconGlyph glyph, juce::Rectangle<float> area)
             break;
         }
 
+        case IconGlyph::bgVideo:
+        {
+            // 显示器 + 播放三角 + 底座，示意“视频背景”
+            juce::Path screen;
+            screen.addRoundedRectangle (X (3.0f), Y (4.4f), S (18.0f), S (12.6f), S (2.6f));
+            strokeAsFilled (path, screen, 2.0f, scale);
+
+            path.addTriangle (X (10.3f), Y (8.0f), X (10.3f), Y (13.6f), X (15.2f), Y (10.8f));
+
+            juce::Path stand;
+            stand.startNewSubPath (X (12.0f), Y (17.2f));
+            stand.lineTo (X (12.0f), Y (19.8f));
+            stand.startNewSubPath (X (8.4f), Y (20.0f));
+            stand.lineTo (X (15.6f), Y (20.0f));
+            strokeAsFilled (path, stand, 2.0f, scale);
+            break;
+        }
+
         case IconGlyph::musicNote:
         {
             juce::Path stem;
@@ -336,6 +354,26 @@ juce::Path createIconPath (IconGlyph glyph, juce::Rectangle<float> area)
             path.addTriangle (X (px - tx * 1.3f + nx * 2.5f), Y (py - ty * 1.3f + ny * 2.5f),
                               X (px - tx * 1.3f - nx * 2.5f), Y (py - ty * 1.3f - ny * 2.5f),
                               X (px + tx * 2.9f), Y (py + ty * 2.9f));
+            break;
+        }
+
+        case IconGlyph::folder:
+        {
+            // 实心文件夹：左上标签 + 圆角主体
+            juce::Path folder;
+            folder.startNewSubPath (X (3.2f), Y (7.2f));
+            folder.lineTo (X (3.2f), Y (5.8f));
+            folder.cubicTo (X (3.2f), Y (4.9f), X (3.9f), Y (4.2f), X (4.8f), Y (4.2f));
+            folder.lineTo (X (8.8f), Y (4.2f));
+            folder.lineTo (X (10.6f), Y (6.2f));
+            folder.lineTo (X (19.2f), Y (6.2f));
+            folder.cubicTo (X (20.1f), Y (6.2f), X (20.8f), Y (6.9f), X (20.8f), Y (7.8f));
+            folder.lineTo (X (20.8f), Y (18.2f));
+            folder.cubicTo (X (20.8f), Y (19.1f), X (20.1f), Y (19.8f), X (19.2f), Y (19.8f));
+            folder.lineTo (X (4.8f), Y (19.8f));
+            folder.cubicTo (X (3.9f), Y (19.8f), X (3.2f), Y (19.1f), X (3.2f), Y (18.2f));
+            folder.closeSubPath();
+            path.addPath (folder);
             break;
         }
     }

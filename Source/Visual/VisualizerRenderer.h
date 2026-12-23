@@ -23,7 +23,8 @@ public:
                  float deltaSeconds,
                  float progress,
                  const Theme& theme,
-                 const juce::Image* backgroundImage);
+                 const juce::Image* backgroundImage,
+                 const juce::Image* backgroundVideoFrame = nullptr);
 
     std::vector<std::unique_ptr<VisualizerLayer>>& getLayers() noexcept { return layers; }
     const std::vector<std::unique_ptr<VisualizerLayer>>& getLayers() const noexcept { return layers; }
@@ -51,7 +52,8 @@ public:
 
 private:
     void paintBackground (juce::Graphics& g, int width, int height,
-                          const Theme& theme, const juce::Image* backgroundImage);
+                          const Theme& theme, const juce::Image* backgroundImage,
+                          const juce::Image* backgroundVideoFrame);
 
     std::vector<std::unique_ptr<VisualizerLayer>> layers;
     juce::Image composite;

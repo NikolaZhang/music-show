@@ -863,7 +863,8 @@ void DanmakuEditorComponent::saveCurrent()
     const auto newId = DanmakuStore::sanitizeId (name);
     const auto* existing = DanmakuStore::getInstance().find (newId);
 
-    if (existing != nullptr && newId != editingId)
+    // 只要已存在同名弹幕（包括正在编辑的这条）就询问是否覆盖；名称不存在时直接保存
+    if (existing != nullptr)
     {
         const bool confirmed = juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon,
                                                                    "覆盖已有弹幕",

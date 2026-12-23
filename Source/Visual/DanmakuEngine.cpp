@@ -15,6 +15,40 @@ inline float wrapTwoPi (float angle)
     return std::fmod (std::fmod (angle, twoPi) + twoPi, twoPi);
 }
 
+/** 镜像轴：经过发射源基准位置 (ax, ay)，法线方向 (nx, ny) 为 mirrorNormal 角度。 */
+struct MirrorAxis
+{
+    bool enabled = false;
+    float ax = 0.0f, ay = 0.0f;
+    float nx = 1.0f, ny = 0.0f;
+};
+
+MirrorAxis makeMirrorAxis (const DanmakuPattern& pattern, float aspect)
+{
+    MirrorAxis m;
+    m.enabled = pattern.getBool ("mirror");
+    m.ax = pattern.get ("posX") * aspect;
+    m.ay = pattern.get ("posY");
+    const float normal = juce::degreesToRadians (pattern.get ("mirrorNormal"));
+    m.nx = std::cos (normal);
+    m.ny = std::sin (normal);
+    return m;
+}
+
+juce::Point<float> mirrorPoint (const MirrorAxis& m, float x, float y)
+{
+    const float d = (x - m.ax) * m.nx + (y - m.ay) * m.ny;
+    return { x - 2.0f * d * m.nx, y - 2.0f * d * m.ny };
+}
+
+float mirrorAngle (const MirrorAxis& m, float angle)
+{
+    const float dx = std::cos (angle);
+    const float dy = std::sin (angle);
+    const float d = dx * m.nx + dy * m.ny;
+    return std::atan2 (dy - 2.0f * d * m.ny, dx - 2.0f * d * m.nx);
+}
+
 } // namespace
 
 //==============================================================================
@@ -176,43 +210,63 @@ void DanmakuEngine::fireShot (float aspect, float /*frameBass*/)
 
     baseDir += dirDrift;
 
-    const auto spawn = [&] (float angle, float speedMul)
+    const auto mirror = makeMirrorAxis (pattern, aspect);
+
+    const auto spawn = [&] (float rawAngle, float speedMul)
     {
-        angle += (random.nextFloat() * 2.0f - 1.0f) * jitterRad;
+        const float angle = rawAngle + (random.nextFloat() * 2.0f - 1.0f) * jitterRad;
 
-        Bullet* bullet = acquireBullet();
-
-        if (bullet == nullptr)
-            return;
-
-        const bool wasActive = bullet->active;
+        // 随机量只掷一次，由本体与镜像孪生弹共享，保证开启镜像不会扰动原有随机序列
         const float baseSpeed = speedRange.first + (speedRange.second - speedRange.first) * random.nextFloat();
         const float speed = juce::jlimit (0.0f, 3.0f, baseSpeed * speedMul);
+        const float life = juce::jmax (0.15f, lifeRange.first + (lifeRange.second - lifeRange.first) * random.nextFloat());
+        const float size = juce::jlimit (1.0f, 32.0f, sizeRange.first + (sizeRange.second - sizeRange.first) * random.nextFloat());
+        const float randomT = random.nextFloat();
+        const float phase = random.nextFloat() * twoPi;
 
-        bullet->x = shotX;
-        bullet->y = shotY;
-        bullet->heading = angle;
-        bullet->speed = speed;
-        bullet->vx = std::cos (angle) * speed;
-        bullet->vy = std::sin (angle) * speed;
-        bullet->age = 0.0f;
-        bullet->life = juce::jmax (0.15f, lifeRange.first + (lifeRange.second - lifeRange.first) * random.nextFloat());
-        bullet->size = juce::jlimit (1.0f, 32.0f, sizeRange.first + (sizeRange.second - sizeRange.first) * random.nextFloat());
-        bullet->angleT = juce::jlimit (0.0f, 0.9999f, wrapTwoPi (angle) / twoPi);
-        bullet->randomT = random.nextFloat();
-        bullet->phase = random.nextFloat() * twoPi;
-        bullet->accel = accel;
-        bullet->bend = bendRad;
-        bullet->expand = expand;
-        bullet->flash = 1.0f;
-        bullet->trailHead = 0;
-        bullet->trailCount = 1;
-        bullet->trail[0] = { bullet->x, bullet->y };
-        bullet->active = true;
-        bullet->grazed = false;
+        const auto create = [&] (float x, float y, float heading, float bendSign, float spinMul)
+        {
+            Bullet* bullet = acquireBullet();
 
-        if (! wasActive)
-            ++activeCount;
+            if (bullet == nullptr)
+                return;
+
+            const bool wasActive = bullet->active;
+
+            bullet->x = x;
+            bullet->y = y;
+            bullet->heading = heading;
+            bullet->speed = speed;
+            bullet->vx = std::cos (heading) * speed;
+            bullet->vy = std::sin (heading) * speed;
+            bullet->age = 0.0f;
+            bullet->life = life;
+            bullet->size = size;
+            bullet->angleT = juce::jlimit (0.0f, 0.9999f, wrapTwoPi (heading) / twoPi);
+            bullet->randomT = randomT;
+            bullet->phase = phase;
+            bullet->accel = accel;
+            bullet->bend = bendRad * bendSign;
+            bullet->expand = expand;
+            bullet->spinMul = spinMul;
+            bullet->flash = 1.0f;
+            bullet->trailHead = 0;
+            bullet->trailCount = 1;
+            bullet->trail[0] = { bullet->x, bullet->y };
+            bullet->active = true;
+            bullet->grazed = false;
+
+            if (! wasActive)
+                ++activeCount;
+        };
+
+        create (shotX, shotY, angle, 1.0f, 1.0f);
+
+        if (mirror.enabled)
+        {
+            const auto twin = mirrorPoint (mirror, shotX, shotY);
+            create (twin.x, twin.y, mirrorAngle (mirror, angle), -1.0f, -1.0f);
+        }
     };
 
     const float armOffset = stepRad * (float) emissionIndex;
@@ -509,9 +563,10 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
     const float hueShift = hueFlow * clock * 0.16f;
 
     // ---- 发射源核心光核 ----
+    const auto drawEmitterCore = [&] (float stageX, float stageY)
     {
-        const float ex = emitterX * h;
-        const float ey = emitterY * h;
+        const float ex = stageX * h;
+        const float ey = stageY * h;
         const float pulse = 0.55f + smoothedBass * 0.6f + bassFlash * 0.9f;
         const float haloR = (14.0f + 14.0f * pulse) * pxScale;
         const auto c0 = palette.primary.brighter (0.2f);
@@ -524,6 +579,19 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
         const float coreR = (2.2f + 2.6f * pulse) * pxScale;
         g.setColour (juce::Colours::white.withAlpha (0.88f));
         g.fillEllipse (ex - coreR, ey - coreR, coreR * 2.0f, coreR * 2.0f);
+    };
+
+    drawEmitterCore (emitterX, emitterY);
+
+    if (pattern.getBool ("mirror"))
+    {
+        const auto mirror = makeMirrorAxis (pattern, (float) width / (float) height);
+        const auto twin = mirrorPoint (mirror, emitterX, emitterY);
+        const float dx = twin.x - emitterX;
+        const float dy = twin.y - emitterY;
+
+        if (dx * dx + dy * dy > 1.0e-8f)
+            drawEmitterCore (twin.x, twin.y);
     }
 
     // ---- 按颜色分桶，批量提交路径 ----
@@ -627,7 +695,7 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
 
             case DanmakuBullet::star:
             {
-                const float rotation = bullet.age * spinRad + bullet.phase;
+                const float rotation = bullet.age * spinRad * bullet.spinMul + bullet.phase;
                 bucket.body.addStar ({ px, py }, 5, radius * 0.50f, radius * 1.42f, rotation);
                 bucket.core.addStar ({ px, py }, 5, radius * 0.24f, radius * 0.72f, rotation);
                 break;
@@ -666,7 +734,7 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
                 bucket.body.addEllipse (px - radius * 0.64f, py - radius * 0.64f, radius * 1.28f, radius * 1.28f);
 
                 // 内芯：中心圆点 + 两颗绕转小点（体现自转）
-                const float rotation = bullet.age * spinRad + bullet.phase;
+                const float rotation = bullet.age * spinRad * bullet.spinMul + bullet.phase;
                 const float centerR = radius * 0.30f;
                 bucket.core.addEllipse (px - centerR, py - centerR, centerR * 2.0f, centerR * 2.0f);
 

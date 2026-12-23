@@ -125,6 +125,20 @@ std::vector<DanmakuParameterGroup> buildSchema()
         groups.push_back (std::move (g));
     }
 
+    // ---------------------------------------------------------------- 镜像
+    {
+        DanmakuParameterGroup g;
+        g.id = "mirror";
+        g.title = "镜像";
+        g.subtitle = "关于可旋转的镜像轴对称生成孪生弹幕";
+        g.params.push_back (toggleParam ("mirror", "镜像弹幕",
+            "开启后每颗弹会额外生成一颗关于镜像轴对称的孪生弹（弹幕数量翻倍）", false));
+        g.params.push_back (numberParam ("mirrorNormal", "法线角度",
+            "镜像轴法线的方向：0° 为法线向右，镜像轴竖直（左右对称）；90° 为镜像轴水平（上下对称）。镜像轴经过发射源基准位置",
+            0.0f, 360.0f, 0.0f, 1.0f, "°"));
+        groups.push_back (std::move (g));
+    }
+
     // ---------------------------------------------------------------- 方向
     {
         DanmakuParameterGroup g;
@@ -398,7 +412,8 @@ juce::String DanmakuPattern::describe() const
          << juce::String ((int) std::round (get ("posY") * 100.0f)) << "%）· 瞄准："
          << choiceLabel ("dirMode") << " · 音乐：低音律动 "
          << juce::String ((int) std::round (get ("bassSize") * 100.0f)) << "%"
-         << (getBool ("bassTrigger") ? " · 低音连射" : "");
+         << (getBool ("bassTrigger") ? " · 低音连射" : "")
+         << (getBool ("mirror") ? " · 镜像（法线 " + juce::String ((int) std::round (get ("mirrorNormal"))) + "°）" : "");
 
     if (get ("burstTime") > 0.05f)
         text << " · 爆发 " << juce::String (get ("burstTime"), 1) << "s / 歇 "

@@ -20,7 +20,8 @@ enum class BlendMode
 enum class ParameterKind
 {
     number = 0,
-    range // 双浮点参数：id 存下限，id + "#max" 存上限
+    range, // 双浮点参数：id 存下限，id + "#max" 存上限
+    choice // 枚举选择：参数值存选项下标（0 起始），choices 提供选项名称
 };
 
 struct LayerParameter
@@ -34,6 +35,7 @@ struct LayerParameter
     juce::String suffix;
     ParameterKind kind = ParameterKind::number;
     float defaultMaxValue = 1.0f; // kind == range 时的默认上限
+    juce::StringArray choices;    // kind == choice 时的选项名称
 };
 
 struct VisualContext

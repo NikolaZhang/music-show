@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../VisualizerLayer.h"
+#include <cstdint>
 
 namespace ms
 {
@@ -257,18 +258,56 @@ private:
     float insertTimer = 0.0f;
 };
 
-/** 万花筒：频谱驱动的花瓣按 N 向镜像旋转，形成曼陀罗。 */
+/** 万花筒：频谱驱动的花瓣按 N 向镜像旋转，形成曼陀罗；支持随机位置的多实例布局。 */
 class KaleidoscopeLayer final : public VisualizerLayer
 {
 public:
+    struct MultiInstance
+    {
+        juce::Point<float> centre;
+        float radius = 0.0f; // 保守外接圆半径（含描边辉光与抗锯齿余量）
+        float scale = 1.0f;
+        float phase = 0.0f;
+    };
+
     juce::String getTypeId() const override { return "kaleidoscope"; }
     juce::String getDisplayName() const override { return "万花筒"; }
     juce::Colour getDefaultColour() const override { return juce::Colour (0xffce93d8); }
     std::vector<LayerParameter> getParameters() const override;
     void render (juce::Graphics& g, const VisualContext& context) override;
+    void copySettingsFrom (const VisualizerLayer& other) override;
+
+    /** 最近一次多实例渲染使用的布局（供自检 / 调试）。 */
+    const std::vector<MultiInstance>& getMultiInstances() const noexcept { return layoutCache.instances; }
 
 private:
+    struct LayoutSignature
+    {
+        int width = 0;
+        int height = 0;
+        int count = 0;
+        float baseRadius = 0.0f;
+        float petalLength = 0.0f;
+        float thickness = 0.0f;
+        float bassPulse = 0.0f;
+
+        bool operator== (const LayoutSignature&) const = default;
+    };
+
+    struct LayoutCache
+    {
+        LayoutSignature signature;
+        std::vector<MultiInstance> instances;
+        bool valid = false;
+    };
+
+    void ensureMultiLayout (int width, int height, int count, float baseRadius, float petalLength,
+                            float thickness, float bassPulse);
+
     float rotation = 0.0f;
+    std::uint64_t layoutSeed = 0;
+    bool multiActive = false;
+    LayoutCache layoutCache;
 };
 
 /** 音频丝带：横贯屏幕的飘带，宽度随频谱包络起伏。 */

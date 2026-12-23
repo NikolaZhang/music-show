@@ -9,6 +9,8 @@
 namespace ms
 {
 
+class VideoBackgroundPlayer;
+
 class VisualizerCanvas final : public juce::Component,
                                private juce::Timer
 {
@@ -82,6 +84,15 @@ private:
     AnalysisFrame currentFrame;
     juce::Image backgroundImage;
     juce::File loadedBackgroundFile;
+
+    // 视频背景（实时预览）：由 ffmpeg 子进程解码到固定尺寸，仅取最新一帧参与渲染
+    static constexpr int videoPreviewWidth = 960;
+    static constexpr int videoPreviewHeight = 540;
+    std::unique_ptr<VideoBackgroundPlayer> videoPlayer;
+    juce::Image videoBackgroundFrame;
+    juce::File loadedVideoFile;
+    juce::String videoBackgroundError;
+
     juce::Rectangle<int> videoBounds;
     double previousTickMs = 0.0;
     float currentDelta = 1.0f / 60.0f;

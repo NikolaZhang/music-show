@@ -3,20 +3,18 @@
 #include "ParamWidgets.h"
 #include "DanmakuDialog.h"
 #include "../Core/DanmakuStore.h"
+#include "../Core/EffectPresetStore.h"
+#include "../Core/PlaylistStore.h"
 #include "../Visual/LayerRegistry.h"
 #include "../Visual/DanmakuPattern.h"
 #include <algorithm>
+#include <cmath>
 
 namespace ms
 {
 
 namespace
 {
-
-bool isSupportedAudioFile (const juce::File& file)
-{
-    return file.hasFileExtension ("wav;mp3;flac;ogg;aiff;aif;m4a;wma;aac");
-}
 
 constexpr int panelHeaderHeight = 32;
 constexpr int panelPaddingX = 12;
@@ -154,14 +152,18 @@ PlaylistPanel::PlaylistPanel()
     addAndMakeVisible (list);
 
     addButton.onClick = [this] { openAddDialog(); };
+    folderButton.onClick = [this] { openAddFolderDialog(); };
     removeButton.onClick = [this] { removeSelected(); };
     addButton.setLabelText ("添加音乐");
     addButton.setIconSize (17.0f);
     addButton.setLabelFontHeight (12.5f);
-    addButton.setTooltip ("添加音乐文件（支持拖拽到列表）");
+    addButton.setTooltip ("添加音乐文件（支持拖拽文件或文件夹到列表）");
+    folderButton.setTooltip ("添加文件夹（自动扫描文件夹及其子文件夹中的音乐）");
+    folderButton.setIconSize (17.0f);
     removeButton.setTooltip ("移除选中的音乐");
     removeButton.setIconSize (17.0f);
     addAndMakeVisible (addButton);
+    addAndMakeVisible (folderButton);
     addAndMakeVisible (removeButton);
 
     showCountToggle.setButtonText ("显示计数");
@@ -207,7 +209,7 @@ void PlaylistPanel::paint (juce::Graphics& g)
 
         g.setColour (ui::textMuted());
         g.setFont (uiFont (11.0f));
-        g.drawText ("拖拽音频文件到此处，或点击下方按钮添加",
+        g.drawText ("拖拽文件或文件夹到此处，或点击下方按钮",
                     juce::Rectangle<float> (area.getX(), centreY + 24.0f, area.getWidth(), 18.0f),
                     juce::Justification::centred, true);
     }
@@ -229,14 +231,94 @@ void PlaylistPanel::resized()
 
     removeButton.setBounds (buttonsRow.removeFromRight (32));
     buttonsRow.removeFromRight (8);
+    folderButton.setBounds (buttonsRow.removeFromRight (32));
+    buttonsRow.removeFromRight (6);
     addButton.setBounds (buttonsRow);
+}
+
+juce::File PlaylistPanel::getDialogStartDirectory() const
+{
+    // 优先定位到上次添加的音乐路径（文件夹本身，或文件所在目录）
+    if (lastAddedPath.isNotEmpty())
+    {
+        const juce::File last (lastAddedPath);
+
+        if (last.isDirectory())
+            return last;
+
+        if (last.getParentDirectory().isDirectory())
+            return last.getParentDirectory();
+    }
+
+    if (currentFile != juce::File() && currentFile.getParentDirectory().isDirectory())
+        return currentFile.getParentDirectory();
+
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+}
+
+void PlaylistPanel::saveState()
+{
+    PlaylistStore::State state;
+    state.files.ensureStorageAllocated ((int) files.size());
+
+    for (const auto& file : files)
+        state.files.add (file.getFullPathName());
+
+    state.currentFile = currentFile.getFullPathName();
+    state.lastAddedPath = lastAddedPath;
+    PlaylistStore::save (state);
+}
+
+juce::File PlaylistPanel::restoreLastState()
+{
+    PlaylistStore::State state;
+
+    if (! PlaylistStore::load (state))
+        return {};
+
+    lastAddedPath = state.lastAddedPath;
+    files.clear();
+    selectedIndex = -1;
+    currentFile = juce::File();
+
+    for (const auto& path : state.files)
+    {
+        const juce::File file (path);
+
+        if (PlaylistStore::isSupportedAudioFile (file) && file.existsAsFile() && ! isInPlaylist (file))
+            files.push_back (file);
+    }
+
+    const juce::File savedCurrentFile (state.currentFile);
+
+    if (savedCurrentFile != juce::File())
+    {
+        for (int i = 0; i < (int) files.size(); ++i)
+        {
+            if (files[(size_t) i] == savedCurrentFile)
+            {
+                selectedIndex = i;
+                currentFile = files[(size_t) i];
+                break;
+            }
+        }
+    }
+
+    list.updateContent();
+
+    if (selectedIndex >= 0)
+        list.selectRow (selectedIndex, true);
+
+    list.repaint();
+    repaint();
+    return currentFile;
 }
 
 void PlaylistPanel::openAddDialog()
 {
     fileChooser = std::make_unique<juce::FileChooser> ("添加音乐文件",
-                                                       juce::File::getSpecialLocation (juce::File::userMusicDirectory),
-                                                       "*.wav;*.mp3;*.flac;*.ogg;*.aiff;*.aif;*.m4a;*.wma");
+                                                       getDialogStartDirectory(),
+                                                       PlaylistStore::getFileChooserWildcard());
 
     const auto flags = juce::FileBrowserComponent::openMode
                      | juce::FileBrowserComponent::canSelectFiles
@@ -254,36 +336,111 @@ void PlaylistPanel::openAddDialog()
         for (const auto& file : chooser.getResults())
             paths.add (file.getFullPathName());
 
+        if (paths.isEmpty())
+            return;
+
         safeThis->addFiles (paths, true);
     });
 }
 
-void PlaylistPanel::addFiles (const juce::StringArray& paths, bool loadFirst)
+void PlaylistPanel::openAddFolderDialog()
 {
-    int firstIndex = -1;
+    folderChooser = std::make_unique<juce::FileChooser> ("添加音乐文件夹", getDialogStartDirectory());
+
+    const auto flags = juce::FileBrowserComponent::openMode
+                     | juce::FileBrowserComponent::canSelectDirectories
+                     | juce::FileBrowserComponent::canSelectMultipleItems;
+
+    auto safeThis = juce::Component::SafePointer<PlaylistPanel> (this);
+
+    folderChooser->launchAsync (flags, [safeThis] (const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr)
+            return;
+
+        juce::StringArray paths;
+
+        for (const auto& folder : chooser.getResults())
+            if (folder.isDirectory())
+                paths.add (folder.getFullPathName());
+
+        if (paths.isEmpty())
+            return;
+
+        const auto added = safeThis->addFiles (paths, true);
+
+        if (added == 0 && safeThis->onStatusMessage)
+            safeThis->onStatusMessage ("所选文件夹中没有找到可添加的音频文件（或已全部在播放列表中）。");
+    });
+}
+
+bool PlaylistPanel::isInPlaylist (const juce::File& file) const
+{
+    return std::find (files.begin(), files.end(), file) != files.end();
+}
+
+bool PlaylistPanel::appendFileIfNew (const juce::File& file)
+{
+    if (! file.existsAsFile() || ! PlaylistStore::isSupportedAudioFile (file))
+        return false;
+
+    if (isInPlaylist (file))
+        return false;
+
+    files.push_back (file);
+    return true;
+}
+
+int PlaylistPanel::addFiles (const juce::StringArray& paths, bool loadFirst)
+{
+    const auto previousCount = (int) files.size();
+    juce::String rememberedPath;
 
     for (const auto& path : paths)
     {
         const juce::File file (path);
 
-        if (isSupportedAudioFile (file) && file.existsAsFile())
+        if (file.isDirectory())
         {
-            if (firstIndex < 0)
-                firstIndex = (int) files.size();
+            if (rememberedPath.isEmpty())
+                rememberedPath = file.getFullPathName();
 
-            addFile (file);
+            for (const auto& audioFile : PlaylistStore::scanFolderForAudioFiles (file))
+                appendFileIfNew (audioFile);
+        }
+        else if (PlaylistStore::isSupportedAudioFile (file) && file.existsAsFile())
+        {
+            if (rememberedPath.isEmpty())
+                rememberedPath = file.getFullPathName();
+
+            appendFileIfNew (file);
         }
     }
 
-    if (loadFirst && firstIndex >= 0)
-        chooseFile (firstIndex);
-}
+    const auto added = (int) files.size() - previousCount;
 
-void PlaylistPanel::addFile (const juce::File& file)
-{
-    files.push_back (file);
+    if (rememberedPath.isNotEmpty())
+        lastAddedPath = rememberedPath;
+
+    if (added == 0)
+    {
+        // 即使没有新增曲目，也记住这次选择的路径，下次打开对话框可直接定位
+        if (rememberedPath.isNotEmpty())
+            saveState();
+
+        return 0;
+    }
+
     list.updateContent();
     list.repaint();
+    repaint();
+
+    if (loadFirst)
+        chooseFile (previousCount);   // chooseFile 内部会保存状态
+    else
+        saveState();
+
+    return added;
 }
 
 void PlaylistPanel::removeSelected()
@@ -291,15 +448,13 @@ void PlaylistPanel::removeSelected()
     if (! juce::isPositiveAndBelow (selectedIndex, (int) files.size()))
         return;
 
-    if (files[(size_t) selectedIndex] == currentFile)
-    {
-        currentFile = juce::File();
-        if (onFileChosen)
-            onFileChosen (juce::File());
-    }
+    const auto removedCurrent = files[(size_t) selectedIndex] == currentFile;
 
     files.erase (files.begin() + selectedIndex);
     selectedIndex = juce::jlimit (-1, (int) files.size() - 1, selectedIndex - 1);
+
+    if (removedCurrent)
+        currentFile = juce::File();
 
     if (selectedIndex >= 0)
         list.selectRow (selectedIndex, true);
@@ -309,6 +464,10 @@ void PlaylistPanel::removeSelected()
     list.updateContent();
     list.repaint();
     repaint();
+    saveState();
+
+    if (removedCurrent && onFileChosen)
+        onFileChosen (juce::File());
 }
 
 void PlaylistPanel::chooseFile (int index)
@@ -320,6 +479,7 @@ void PlaylistPanel::chooseFile (int index)
     currentFile = files[(size_t) index];
     list.selectRow (index, true);
     list.repaint();
+    saveState();
 
     if (onFileChosen)
         onFileChosen (currentFile);
@@ -327,22 +487,31 @@ void PlaylistPanel::chooseFile (int index)
 
 void PlaylistPanel::setCurrentFile (const juce::File& file)
 {
+    if (currentFile == file)
+        return;
+
     currentFile = file;
     list.repaint();
+    saveState();
 }
 
 bool PlaylistPanel::isInterestedInFileDrag (const juce::StringArray& filesToCheck)
 {
     for (const auto& path : filesToCheck)
-        if (isSupportedAudioFile (juce::File (path)))
+    {
+        const juce::File file (path);
+
+        if (file.isDirectory() || (PlaylistStore::isSupportedAudioFile (file) && file.existsAsFile()))
             return true;
+    }
 
     return false;
 }
 
 void PlaylistPanel::filesDropped (const juce::StringArray& droppedFiles, int, int)
 {
-    addFiles (droppedFiles, true);
+    if (addFiles (droppedFiles, true) == 0 && onStatusMessage)
+        onStatusMessage ("拖入的文件 / 文件夹中没有可添加的新音乐。");
 }
 
 //==============================================================================
@@ -484,6 +653,29 @@ public:
             }
         };
         addAndMakeVisible (blend);
+
+        // 效果配置预设：按效果类型保存 / 选择已保存的参数配置
+        configLabel.setText ("配置预设", juce::dontSendNotification);
+        configLabel.setFont (uiFont (12.0f));
+        configLabel.setColour (juce::Label::textColourId, ui::textSecondary());
+        addAndMakeVisible (configLabel);
+
+        configCombo.setTextWhenNothingSelected ("选择配置…");
+        configCombo.setTextWhenNoChoicesAvailable ("（尚无配置）");
+        configCombo.setTooltip ("选择该效果已保存的配置，套用到当前层");
+        configCombo.onChange = [this] { onConfigChosen(); };
+        addAndMakeVisible (configCombo);
+
+        configSaveButton.setIconSize (15.0f);
+        configSaveButton.setTooltip ("把当前参数保存为配置（同名覆盖）");
+        configSaveButton.onClick = [this] { saveConfigWithDialog(); };
+        addAndMakeVisible (configSaveButton);
+
+        configDeleteButton.setIconSize (15.0f);
+        configDeleteButton.setTooltip ("删除所选配置");
+        configDeleteButton.setEnabled (false);
+        configDeleteButton.onClick = [this] { deleteSelectedConfig(); };
+        addAndMakeVisible (configDeleteButton);
     }
 
     void paint (juce::Graphics& g) override
@@ -512,6 +704,7 @@ public:
     {
         layer = newLayer;
         clearParameters();
+        currentParams.clear();
 
         if (layer == nullptr)
         {
@@ -520,12 +713,14 @@ public:
             infoHint.setVisible (false);
             hasParams = true;
             setControlsVisible (false);
+            refreshConfigList();
             resized();
             repaint();
             return;
         }
 
-        hasParams = ! layer->getParameters().empty();
+        currentParams = layer->getParameters();
+        hasParams = ! currentParams.empty();
         showParamsToggle.setVisible (hasParams);
         infoHint.setVisible (! hasParams);
 
@@ -546,8 +741,9 @@ public:
         paramsExpanded = true;
         opacity.setValue (layer->getOpacity(), juce::dontSendNotification);
         blend.setSelectedId (static_cast<int> (layer->getBlendMode()) + 1, juce::dontSendNotification);
+        refreshConfigList();
 
-        for (const auto& parameter : layer->getParameters())
+        for (const auto& parameter : currentParams)
         {
             auto label = std::make_unique<juce::Label>();
             label->setText (parameter.name, juce::dontSendNotification);
@@ -558,7 +754,30 @@ public:
 
             const auto value = layer->getParam (parameter.id);
 
-            if (parameter.kind == ParameterKind::range)
+            if (parameter.kind == ParameterKind::choice)
+            {
+                auto combo = std::make_unique<juce::ComboBox>();
+                const auto choiceCount = parameter.choices.size();
+
+                for (int i = 0; i < choiceCount; ++i)
+                    combo->addItem (parameter.choices[i], i + 1);
+
+                combo->setSelectedId (juce::jlimit (0, juce::jmax (0, choiceCount - 1),
+                                                    (int) std::round (value)) + 1,
+                                      juce::dontSendNotification);
+                auto* comboPtr = combo.get();
+                combo->onChange = [this, comboPtr, parameter]
+                {
+                    if (layer != nullptr)
+                    {
+                        layer->setParam (parameter.id, (float) juce::jmax (0, comboPtr->getSelectedId() - 1));
+                        notifyChanged();
+                    }
+                };
+                addAndMakeVisible (*combo);
+                paramControls.push_back (std::move (combo));
+            }
+            else if (parameter.kind == ParameterKind::range)
             {
                 auto range = std::make_unique<RangeSliderControl>();
                 range->configure (parameter.minValue, parameter.maxValue,
@@ -633,6 +852,7 @@ public:
 
         height += 26 + 2 + 22 + 2 + 26 + 4 + 26 + 26;
         height += hasParams ? (26 + 4) : (46 + 6);
+        height += 26 + 6;   // 配置预设行
 
         if (paramsExpanded)
             height += (int) paramLabels.size() * 26;
@@ -658,6 +878,15 @@ public:
             infoHint.setBounds (area.removeFromTop (46));
             area.removeFromTop (6);
         }
+
+        auto configRow = area.removeFromTop (26);
+        configLabel.setBounds (configRow.removeFromLeft (66));
+        configDeleteButton.setBounds (configRow.removeFromRight (26));
+        configRow.removeFromRight (4);
+        configSaveButton.setBounds (configRow.removeFromRight (26));
+        configRow.removeFromRight (4);
+        configCombo.setBounds (configRow);
+        area.removeFromTop (6);
 
         colourButton.setBounds (area.removeFromTop (26));
         area.removeFromTop (2);
@@ -749,6 +978,10 @@ private:
 
     void setControlsVisible (bool shouldBeVisible)
     {
+        configLabel.setVisible (shouldBeVisible);
+        configCombo.setVisible (shouldBeVisible);
+        configSaveButton.setVisible (shouldBeVisible);
+        configDeleteButton.setVisible (shouldBeVisible);
         colourButton.setVisible (shouldBeVisible);
         gradientToggle.setVisible (shouldBeVisible);
         colour2Button.setVisible (shouldBeVisible);
@@ -756,6 +989,183 @@ private:
         opacity.setVisible (shouldBeVisible);
         blendLabel.setVisible (shouldBeVisible);
         blend.setVisible (shouldBeVisible);
+    }
+
+    /** 重新读取当前效果类型已保存的配置列表（不触发套用回调）。 */
+    void refreshConfigList()
+    {
+        updatingConfigUi = true;
+        configCombo.clear (juce::dontSendNotification);
+
+        if (layer != nullptr)
+        {
+            for (const auto& name : EffectPresetStore::listConfigs (layer->getTypeId()))
+                configCombo.addItem (name, configCombo.getNumItems() + 1);
+        }
+
+        configCombo.setSelectedId (0, juce::dontSendNotification);
+        updatingConfigUi = false;
+        configDeleteButton.setEnabled (false);
+    }
+
+    void selectConfigByName (const juce::String& name)
+    {
+        for (int i = 0; i < configCombo.getNumItems(); ++i)
+        {
+            if (configCombo.getItemText (i) == name)
+            {
+                updatingConfigUi = true;
+                configCombo.setSelectedItemIndex (i, juce::dontSendNotification);
+                updatingConfigUi = false;
+                configDeleteButton.setEnabled (true);
+                break;
+            }
+        }
+    }
+
+    /** 把图层当前的颜色 / 渐变 / 不透明度 / 混合模式 / 参数同步回控件（不触发回调）。 */
+    void refreshControlsFromLayer()
+    {
+        if (layer == nullptr)
+            return;
+
+        colourButton.setSwatchColour (layer->getColour());
+        colour2Button.setSwatchColour (layer->getColour2());
+        gradientToggle.setToggleState (layer->isGradientEnabled(), juce::dontSendNotification);
+        opacity.setValue (layer->getOpacity(), juce::dontSendNotification);
+        blend.setSelectedId (static_cast<int> (layer->getBlendMode()) + 1, juce::dontSendNotification);
+
+        for (size_t i = 0; i < currentParams.size() && i < paramControls.size(); ++i)
+        {
+            const auto& parameter = currentParams[i];
+            const auto value = layer->getParam (parameter.id);
+
+            if (parameter.kind == ParameterKind::choice)
+            {
+                if (auto* combo = dynamic_cast<juce::ComboBox*> (paramControls[i].get()))
+                {
+                    const auto choiceCount = parameter.choices.size();
+                    combo->setSelectedId (juce::jlimit (0, juce::jmax (0, choiceCount - 1),
+                                                        (int) std::round (value)) + 1,
+                                          juce::dontSendNotification);
+                }
+            }
+            else if (parameter.kind == ParameterKind::range)
+            {
+                if (auto* range = dynamic_cast<RangeSliderControl*> (paramControls[i].get()))
+                    range->configure (parameter.minValue, parameter.maxValue, value,
+                                      layer->getParam (VisualizerLayer::maxParamId (parameter.id)),
+                                      parameter.suffix);
+            }
+            else if (parameter.isBoolean)
+            {
+                if (auto* toggle = dynamic_cast<juce::ToggleButton*> (paramControls[i].get()))
+                    toggle->setToggleState (value > 0.5f, juce::dontSendNotification);
+            }
+            else if (auto* slider = dynamic_cast<juce::Slider*> (paramControls[i].get()))
+            {
+                slider->setValue (value, juce::dontSendNotification);
+            }
+        }
+    }
+
+    void onConfigChosen()
+    {
+        if (updatingConfigUi)
+            return;
+
+        const auto selectedId = configCombo.getSelectedId();
+        configDeleteButton.setEnabled (selectedId > 0);
+
+        if (selectedId <= 0 || layer == nullptr)
+            return;
+
+        if (EffectPresetStore::applyConfig (layer->getTypeId(), configCombo.getText(), *layer))
+        {
+            refreshControlsFromLayer();
+            notifyChanged();
+        }
+    }
+
+    void saveConfigWithDialog()
+    {
+        if (layer == nullptr)
+            return;
+
+        const auto typeId = layer->getTypeId();
+        const auto layerName = layer->getEffectiveName();
+        auto suggested = configCombo.getSelectedId() > 0 ? configCombo.getText() : juce::String();
+
+        if (suggested.isEmpty())
+        {
+            const auto existing = EffectPresetStore::listConfigs (typeId);
+            int suffix = 1;
+
+            do
+            {
+                suggested = "配置 " + juce::String (suffix++);
+            }
+            while (existing.contains (suggested));
+        }
+
+        juce::Component::SafePointer<LayerSettingsComponent> safeThis (this);
+        juce::AlertWindow nameWindow ("保存效果配置",
+                                      "把「" + layerName + "」的当前设置保存为配置（同名将覆盖）：",
+                                      juce::AlertWindow::NoIcon, this);
+        nameWindow.addTextEditor ("name", suggested);
+        nameWindow.addButton ("保存", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        nameWindow.addButton ("取消", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+        if (nameWindow.runModalLoop() != 1 || safeThis == nullptr)
+            return;
+
+        const auto name = nameWindow.getTextEditorContents ("name").trim();
+
+        if (name.isEmpty() || safeThis->layer == nullptr)
+            return;
+
+        const auto selectedName = configCombo.getSelectedId() > 0 ? configCombo.getText() : juce::String();
+
+        if (name != selectedName && EffectPresetStore::listConfigs (safeThis->layer->getTypeId()).contains (name))
+        {
+            const bool confirmed = juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon,
+                                                                       "覆盖已有配置",
+                                                                       "该效果已存在同名配置「" + name + "」，是否覆盖？",
+                                                                       "覆盖", "取消", safeThis.getComponent());
+            if (! confirmed || safeThis == nullptr)
+                return;
+        }
+
+        if (safeThis->layer == nullptr)
+            return;
+
+        if (EffectPresetStore::saveConfig (safeThis->layer->getTypeId(), name, *safeThis->layer))
+        {
+            refreshConfigList();
+            selectConfigByName (name);
+        }
+    }
+
+    void deleteSelectedConfig()
+    {
+        if (layer == nullptr || configCombo.getSelectedId() <= 0)
+            return;
+
+        const auto typeId = layer->getTypeId();
+        const auto name = configCombo.getText();
+        const auto layerName = layer->getEffectiveName();
+        juce::Component::SafePointer<LayerSettingsComponent> safeThis (this);
+
+        const bool confirmed = juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon,
+                                                                   "删除配置",
+                                                                   "确定删除「" + layerName + "」的配置「" + name + "」吗？",
+                                                                   "删除", "取消", this);
+
+        if (! confirmed || safeThis == nullptr)
+            return;
+
+        if (EffectPresetStore::deleteConfig (typeId, name))
+            refreshConfigList();
     }
 
     void updateLayout()
@@ -776,6 +1186,10 @@ private:
     juce::Label title;
     juce::ToggleButton showParamsToggle;
     juce::Label infoHint;
+    juce::Label configLabel;
+    juce::ComboBox configCombo;
+    IconButton configSaveButton { "保存配置", IconGlyph::save };
+    IconButton configDeleteButton { "删除配置", IconGlyph::trash, IconButton::Style::ghost };
     ColourSwatchButton colourButton;
     juce::ToggleButton gradientToggle;
     ColourSwatchButton colour2Button;
@@ -783,9 +1197,11 @@ private:
     juce::Slider opacity;
     juce::Label blendLabel;
     juce::ComboBox blend;
+    std::vector<LayerParameter> currentParams;
     std::vector<std::unique_ptr<juce::Label>> paramLabels;
     std::vector<std::unique_ptr<juce::Component>> paramControls;
     bool paramsExpanded = true;
+    bool updatingConfigUi = false;
 };
 
 void LayerPanel::refreshSettingsForSelection()
@@ -1083,11 +1499,39 @@ std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& render
 
         const int col = index % columns;
         const int row = index / columns;
-        card->setBounds (padX + col * (cardW + gap), gridTop + row * (cardH + gap), cardW, cardH);
+        const int cardX = padX + col * (cardW + gap);
+        const int cardY = gridTop + row * (cardH + gap);
+
+        // 该效果有已保存的配置时，卡片下方显示配置下拉框：
+        // 未添加时选配置即按配置添加；已添加时切换配置即套用（选「默认参数」恢复默认）
+        const auto savedConfigs = EffectPresetStore::listConfigs (typeId);
+        juce::Component::SafePointer<juce::ComboBox> safeCombo;
+
+        if (savedConfigs.isEmpty())
+        {
+            card->setBounds (cardX, cardY, cardW, cardH);
+        }
+        else
+        {
+            card->setBounds (cardX, cardY, cardW, cardH - 30);
+
+            auto* configCombo = new juce::ComboBox();
+            configCombo->setTextWhenNothingSelected ("默认参数");
+            configCombo->addItem ("默认参数", 1);
+
+            for (int c = 0; c < savedConfigs.size(); ++c)
+                configCombo->addItem (savedConfigs[c], c + 2);
+
+            configCombo->setSelectedId (1, juce::dontSendNotification);
+            configCombo->setTooltip ("选择已保存的效果配置，添加 / 套用到该效果（「默认参数」恢复默认）");
+            content->addAndMakeVisible (configCombo);
+            configCombo->setBounds (cardX, cardY + cardH - 24, cardW, 24);
+            safeCombo = configCombo;
+        }
 
         juce::Component::SafePointer<juce::Button> safeCard (card);
 
-        card->onClick = [&renderer, safeCard, typeId, displayName, onLayersChanged]
+        card->onClick = [&renderer, safeCard, safeCombo, typeId, displayName, onLayersChanged]
         {
             auto& layers = renderer.getLayers();
             int existingIndex = -1;
@@ -1111,9 +1555,14 @@ std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& render
             }
             else
             {
-                // 第一次点击：添加效果
+                // 第一次点击：添加效果（下拉框选中了已保存配置时先套用该配置）
                 if (auto layer = LayerRegistry::getInstance().create (typeId))
+                {
+                    if (safeCombo != nullptr && safeCombo->getSelectedId() > 1)
+                        EffectPresetStore::applyConfig (typeId, safeCombo->getText(), *layer);
+
                     renderer.addLayer (std::move (layer));
+                }
 
                 newSelection = (int) renderer.getLayers().size() - 1;
                 installed = true;
@@ -1128,6 +1577,74 @@ std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& render
             if (onLayersChanged != nullptr)
                 onLayersChanged (newSelection);
         };
+
+        if (safeCombo != nullptr)
+        {
+            safeCombo->onChange = [&renderer, safeCard, safeCombo, typeId, displayName, onLayersChanged]
+            {
+                if (safeCombo == nullptr)
+                    return;
+
+                const auto useConfig = safeCombo->getSelectedId() > 1;
+                const auto configName = safeCombo->getText();
+
+                auto& layers = renderer.getLayers();
+                int existingIndex = -1;
+
+                for (int idx = 0; idx < (int) layers.size(); ++idx)
+                    if (layers[(size_t) idx] != nullptr && layers[(size_t) idx]->getTypeId() == typeId)
+                    {
+                        existingIndex = idx;
+                        break;
+                    }
+
+                int newSelection;
+
+                if (existingIndex >= 0)
+                {
+                    // 效果已添加：直接把所选配置套用到该层
+                    auto& existing = *layers[(size_t) existingIndex];
+                    newSelection = existingIndex;
+
+                    if (useConfig)
+                    {
+                        EffectPresetStore::applyConfig (typeId, configName, existing);
+                    }
+                    else if (auto defaults = LayerRegistry::getInstance().create (typeId))
+                    {
+                        // 选「默认参数」：恢复默认参数与配色，保留自定义名称与显隐状态
+                        const auto keepName = existing.getCustomName();
+                        const auto keepVisible = existing.isVisible();
+                        existing.copySettingsFrom (*defaults);
+                        existing.setCustomName (keepName);
+                        existing.setVisible (keepVisible);
+                    }
+                }
+                else
+                {
+                    // 还没添加：按所选配置直接添加该效果（选「默认参数」时仅保留选择，点击卡片再添加）
+                    if (! useConfig)
+                        return;
+
+                    if (auto layer = LayerRegistry::getInstance().create (typeId))
+                    {
+                        EffectPresetStore::applyConfig (typeId, configName, *layer);
+                        renderer.addLayer (std::move (layer));
+                    }
+
+                    newSelection = (int) renderer.getLayers().size() - 1;
+
+                    if (safeCard != nullptr)
+                    {
+                        safeCard->setToggleState (true, juce::dontSendNotification);
+                        safeCard->setButtonText ("已添加 · " + displayName);
+                    }
+                }
+
+                if (onLayersChanged != nullptr)
+                    onLayersChanged (newSelection);
+            };
+        }
     };
 
     int y = 16 + 30 + 10;

@@ -11,7 +11,7 @@ namespace
 std::vector<LayerParameter> makeDodgeParameters()
 {
     return {
-        { "dodge",     "弹幕游戏", 0.0f,  1.0f, 1.0f,  true,  {} },
+        { "dodge",     "弹幕游戏", 0.0f,  1.0f, 0.0f,  true,  {} },
         { "moveSpeed", "自机速度", 0.20f, 1.20f, 0.62f, false, {} },
         { "hitbox",    "判定大小", 0.50f, 2.00f, 1.00f, false, {} },
         { "lives",     "残机数",   1.0f,  9.0f, 3.0f,  false, {} },
@@ -84,8 +84,8 @@ void DanmakuLayer::render (juce::Graphics& g, const VisualContext& context)
 
     engine.render (g, context.width, context.height, palette);
 
-    // 弹幕游戏默认开启（旧存档中缺少该参数时回退为开启）；关闭时只展示弹幕，不绘制人物 / HUD / 提示
-    if (param ("dodge", 1.0f) <= 0.5f)
+    // 弹幕游戏默认关闭（缺少该参数时同样视为关闭）；关闭时只展示弹幕，不绘制人物 / HUD / 提示
+    if (param ("dodge", 0.0f) <= 0.5f)
     {
         game.invalidate();
         return;

@@ -13,7 +13,8 @@ struct Theme
     {
         gradient = 0,   // 自定义颜色：顶部色 → 底部色渐变
         image    = 1,   // 背景图：图片 + 明暗遮罩
-        none     = 2    // 无背景：透明画布（导出透明格式时输出 Alpha）
+        none     = 2,   // 无背景：透明画布（导出透明格式时输出 Alpha）
+        video    = 3    // 视频背景：循环播放的视频 + 明暗遮罩（解码依赖 ffmpeg）
     };
 
     BackgroundMode backgroundMode = BackgroundMode::gradient;
@@ -22,8 +23,10 @@ struct Theme
     juce::Colour backgroundBottom { 0xff04050a };
     juce::Colour accent           { 0xff4dd0e1 };
     juce::Colour accent2          { 0xffff6ec7 };
-    float backgroundImageOpacity = 0.35f;
+    float backgroundImageOpacity = 0.35f;   // 背景图明暗：0 为原始亮度，越大越暗
     juce::File backgroundImage;
+    float backgroundVideoOpacity = 0.35f;   // 视频背景明暗：0 为原始亮度，越大越暗
+    juce::File backgroundVideo;
 
     // ============= 后期 / 氛围 =============
     float bloomAmount     = 0.45f;   // 0 ~ 1  Bloom 辉光强度

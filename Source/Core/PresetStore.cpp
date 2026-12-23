@@ -1,4 +1,5 @@
 #include "PresetStore.h"
+#include "EffectPresetStore.h"
 #include "../Visual/LayerRegistry.h"
 
 namespace ms
@@ -30,6 +31,8 @@ juce::var themeToJson (const Theme& theme)
     obj->setProperty ("accent2",          colourToJson (theme.accent2));
     obj->setProperty ("backgroundImageOpacity", theme.backgroundImageOpacity);
     obj->setProperty ("backgroundImage",  theme.backgroundImage.getFullPathName());
+    obj->setProperty ("backgroundVideoOpacity", theme.backgroundVideoOpacity);
+    obj->setProperty ("backgroundVideo",  theme.backgroundVideo.getFullPathName());
     obj->setProperty ("bloomAmount",       theme.bloomAmount);
     obj->setProperty ("vignetteStrength",  theme.vignetteStrength);
     obj->setProperty ("pulseStrength",     theme.pulseStrength);
@@ -54,6 +57,8 @@ void themeFromJson (const juce::var& state, Theme& theme)
         theme.accent2 = colourFromJson (state["accent2"], theme.accent2);
     if (state.hasProperty ("backgroundImageOpacity"))
         theme.backgroundImageOpacity = (float) state["backgroundImageOpacity"];
+    if (state.hasProperty ("backgroundVideoOpacity"))
+        theme.backgroundVideoOpacity = (float) state["backgroundVideoOpacity"];
     if (state.hasProperty ("bloomAmount"))
         theme.bloomAmount = (float) state["bloomAmount"];
     if (state.hasProperty ("vignetteStrength"))
@@ -73,17 +78,24 @@ void themeFromJson (const juce::var& state, Theme& theme)
         theme.backgroundImage = path.isNotEmpty() ? juce::File (path) : juce::File();
     }
 
+    if (state.hasProperty ("backgroundVideo"))
+    {
+        juce::String path = state["backgroundVideo"].toString();
+        theme.backgroundVideo = path.isNotEmpty() ? juce::File (path) : juce::File();
+    }
+
     if (state.hasProperty ("backgroundMode"))
     {
         const auto mode = (int) state["backgroundMode"];
-        theme.backgroundMode = (Theme::BackgroundMode) juce::jlimit (0, 2, mode);
+        theme.backgroundMode = (Theme::BackgroundMode) juce::jlimit (0, 3, mode);
     }
     else
     {
-        // 兼容旧版本会话文件：没有 backgroundMode 字段时按是否设置了背景图推断
-        theme.backgroundMode = theme.backgroundImage.existsAsFile()
-                                 ? Theme::BackgroundMode::image
-                                 : Theme::BackgroundMode::gradient;
+        // 兼容旧版本会话文件：没有 backgroundMode 字段时按是否设置了媒体背景推断
+        if (theme.backgroundImage.existsAsFile())
+            theme.backgroundMode = Theme::BackgroundMode::image;
+        else
+            theme.backgroundMode = Theme::BackgroundMode::gradient;
     }
 }
 
@@ -93,28 +105,17 @@ juce::var layersToJson (const VisualizerRenderer& renderer)
 
     for (const auto& layer : renderer.getLayers())
     {
-        auto* obj = new juce::DynamicObject();
-        obj->setProperty ("typeId", layer->getTypeId());
-        obj->setProperty ("customName", layer->getCustomName());
-        obj->setProperty ("colour", (juce::int64) layer->getColour().getARGB());
-        obj->setProperty ("colour2", (juce::int64) layer->getColour2().getARGB());
-        obj->setProperty ("gradient", layer->isGradientEnabled());
-        obj->setProperty ("opacity", layer->getOpacity());
-        obj->setProperty ("blend", (int) layer->getBlendMode());
-        obj->setProperty ("visible", layer->isVisible());
+        // 颜色 / 渐变 / 混合 / 参数等字段与单效果配置共用同一套序列化
+        auto obj = EffectPresetStore::settingsToJson (*layer);
 
-        auto* params = new juce::DynamicObject();
-
-        for (const auto& p : layer->getParameters())
+        if (auto* dyn = obj.getDynamicObject())
         {
-            params->setProperty (p.id, layer->getParam (p.id));
-
-            if (p.kind == ParameterKind::range)
-                params->setProperty (VisualizerLayer::maxParamId (p.id), layer->getParam (VisualizerLayer::maxParamId (p.id)));
+            dyn->setProperty ("typeId", layer->getTypeId());
+            dyn->setProperty ("customName", layer->getCustomName());
+            dyn->setProperty ("visible", layer->isVisible());
         }
 
-        obj->setProperty ("params", juce::var (params));
-        arr.append (juce::var (obj));
+        arr.append (obj);
     }
 
     return arr;
@@ -138,37 +139,10 @@ void layersFromJson (const juce::var& state, VisualizerRenderer& renderer)
         if (item.hasProperty ("customName"))
             layer->setCustomName (item["customName"].toString());
 
-        if (item.hasProperty ("colour"))
-            layer->setColour (juce::Colour ((juce::uint32) (juce::int64) item["colour"]));
-
-        if (item.hasProperty ("colour2"))
-            layer->setColour2 (juce::Colour ((juce::uint32) (juce::int64) item["colour2"]));
-
-        if (item.hasProperty ("gradient"))
-            layer->setGradientEnabled ((bool) item["gradient"]);
-
-        if (item.hasProperty ("opacity"))
-            layer->setOpacity ((float) item["opacity"]);
-
-        if (item.hasProperty ("blend"))
-            layer->setBlendMode ((BlendMode) (int) item["blend"]);
-
         if (item.hasProperty ("visible"))
             layer->setVisible ((bool) item["visible"]);
 
-        if (item.hasProperty ("params") && item["params"].isObject())
-        {
-            const auto& pobj = *item["params"].getDynamicObject();
-
-            for (const auto& p : layer->getParameters())
-            {
-                if (pobj.hasProperty (p.id))
-                    layer->setParam (p.id, (float) pobj.getProperty (p.id));
-
-                if (p.kind == ParameterKind::range && pobj.hasProperty (VisualizerLayer::maxParamId (p.id)))
-                    layer->setParam (VisualizerLayer::maxParamId (p.id), (float) pobj.getProperty (VisualizerLayer::maxParamId (p.id)));
-            }
-        }
+        EffectPresetStore::applySettingsFromJson (item, *layer);
 
         renderer.addLayer (std::move (layer));
     }

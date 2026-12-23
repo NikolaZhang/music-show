@@ -25,11 +25,13 @@ enum class IconGlyph
     bgNone,
     bgColour,
     bgImage,
+    bgVideo,
     musicNote,
     sparkle,
     speaker,
     danmaku,
-    restart
+    restart,
+    folder
 };
 
 /** 把图标绘制成可填充路径（24x24 设计网格，等比缩放进 area）。 */

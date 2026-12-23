@@ -37,6 +37,7 @@ public:
 private:
     void timerCallback() override;
 
+    void loadTrack (const juce::File& file, bool playAfterLoad);
     void loadAndPlay (const juce::File& file);
     void unloadTrack();
     void togglePlayback();

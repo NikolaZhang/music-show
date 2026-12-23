@@ -1,6 +1,7 @@
 #include "VisualizerCanvas.h"
 #include "AppLookAndFeel.h"
 #include "AppIcons.h"
+#include "../Core/VideoBackground.h"
 #include "../Visual/HudOverlay.h"
 #include <cmath>
 
@@ -35,6 +36,7 @@ VisualizerCanvas::~VisualizerCanvas()
 {
     vblankAttachment.reset();
     stopTimer();
+    videoPlayer.reset();
 }
 
 void VisualizerCanvas::resized()
@@ -73,8 +75,8 @@ void VisualizerCanvas::mouseDoubleClick (const juce::MouseEvent&)
 
 void VisualizerCanvas::refreshBackground()
 {
-    // 主题颜色 / 背景模式变化后让渲染器重建背景缓存；
-    // 图片本身只在路径变化时由 loadBackgroundIfNeeded() 重新读取。
+    // 主题颜色 / 背景模式 / 背景媒体变化后让渲染器重建背景缓存；
+    // 图片与视频本身只在路径变化时由 loadBackgroundIfNeeded() 重新加载/启动。
     renderer.invalidateBackgroundCache();
     loadBackgroundIfNeeded();
     repaint();
@@ -82,18 +84,80 @@ void VisualizerCanvas::refreshBackground()
 
 void VisualizerCanvas::loadBackgroundIfNeeded()
 {
-    if (loadedBackgroundFile == theme.backgroundImage)
+    if (loadedBackgroundFile != theme.backgroundImage)
+    {
+        loadedBackgroundFile = theme.backgroundImage;
+        backgroundImage = juce::Image();
+
+        if (loadedBackgroundFile.existsAsFile())
+            backgroundImage = juce::ImageFileFormat::loadFrom (loadedBackgroundFile);
+
+        // 背景图变化后必须让渲染器重建背景缓存，
+        // 否则渲染器会一直复用此前用渐变生成的旧缓存，导致背景图不显示。
+        renderer.invalidateBackgroundCache();
+    }
+
+    // ===== 视频背景 =====
+    const bool isVideoMode = theme.backgroundMode == Theme::BackgroundMode::video;
+    const bool videoFileExists = theme.backgroundVideo.existsAsFile();
+
+    // 仅在视频背景模式下且文件存在时保持解码器运行；其他情况一律停止以释放 ffmpeg 进程
+    if (! isVideoMode || ! videoFileExists)
+    {
+        if (videoPlayer != nullptr)
+        {
+            videoPlayer->stop();
+            videoPlayer.reset();
+        }
+
+        // 清空已加载记录：再次进入视频背景模式（或文件重新出现）时需要重新启动解码器
+        loadedVideoFile = juce::File();
+        videoBackgroundFrame = juce::Image();
+        videoBackgroundError.clear();
         return;
+    }
 
-    loadedBackgroundFile = theme.backgroundImage;
-    backgroundImage = juce::Image();
+    if (loadedVideoFile != theme.backgroundVideo)
+    {
+        loadedVideoFile = theme.backgroundVideo;
 
-    if (loadedBackgroundFile.existsAsFile())
-        backgroundImage = juce::ImageFileFormat::loadFrom (loadedBackgroundFile);
+        if (videoPlayer != nullptr)
+        {
+            videoPlayer->stop();
+            videoPlayer.reset();
+        }
 
-    // 背景图变化后必须让渲染器重建背景缓存，
-    // 否则渲染器会一直复用此前用渐变生成的旧缓存，导致背景图不显示。
-    renderer.invalidateBackgroundCache();
+        videoBackgroundFrame = juce::Image();
+        videoBackgroundError.clear();
+
+        auto candidate = std::make_unique<VideoBackgroundPlayer>();
+        juce::String errorMessage;
+
+        if (candidate->start (loadedVideoFile, "ffmpeg", videoPreviewWidth, videoPreviewHeight, errorMessage))
+        {
+            videoPlayer = std::move (candidate);
+        }
+        else
+        {
+            // 启动失败（例如未安装 ffmpeg）：记录错误，渲染时回退为主题渐变
+            videoBackgroundError = errorMessage.isNotEmpty() ? errorMessage
+                                                             : juce::String ("无法启动视频背景解码");
+        }
+    }
+
+    if (videoPlayer != nullptr)
+    {
+        videoPlayer->copyLatestFrame (videoBackgroundFrame);
+
+        if (! videoPlayer->isRunning())
+        {
+            // 解码进程意外退出（例如 ffmpeg 无法解码该文件）：停止并回退为颜色渐变
+            videoPlayer->stop();
+            videoPlayer.reset();
+            videoBackgroundFrame = juce::Image();
+            videoBackgroundError = "无法解码背景视频（请确认已安装 ffmpeg 且文件有效）";
+        }
+    }
 }
 
 void VisualizerCanvas::setFrameLogFile (const juce::File& file)
@@ -331,6 +395,15 @@ void VisualizerCanvas::paintChips (juce::Graphics& g, bool transparentPreview)
                          : juce::String ("背景图 · 未选择图片");
             break;
 
+        case Theme::BackgroundMode::video:
+            if (! theme.backgroundVideo.existsAsFile())
+                modeText = "视频背景 · 未选择视频";
+            else if (videoBackgroundError.isNotEmpty())
+                modeText = "视频背景 · 解码不可用";
+            else
+                modeText = "视频背景 · " + theme.backgroundVideo.getFileNameWithoutExtension();
+            break;
+
         case Theme::BackgroundMode::gradient:
         default:
             modeText = "自定义颜色背景";
@@ -463,7 +536,8 @@ void VisualizerCanvas::paint (juce::Graphics& g)
                      currentDelta,
                      progress,
                      theme,
-                     backgroundImage.isValid() ? &backgroundImage : nullptr);
+                     backgroundImage.isValid() ? &backgroundImage : nullptr,
+                     videoBackgroundFrame.isValid() ? &videoBackgroundFrame : nullptr);
 
     g.restoreState();
 

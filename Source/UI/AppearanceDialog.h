@@ -25,8 +25,8 @@ private:
     void setMode (Theme::BackgroundMode mode);
     void updateModeUi();
     void refreshBackgroundSummary();
-    void chooseBackgroundImage();
-    void clearBackgroundImage();
+    void chooseBackgroundMedia();
+    void clearBackgroundMedia();
     void notifyChanged();
 
     Theme& theme;
@@ -39,6 +39,7 @@ private:
     std::unique_ptr<ModeCardButton> noneModeButton;
     std::unique_ptr<ModeCardButton> gradientModeButton;
     std::unique_ptr<ModeCardButton> imageModeButton;
+    std::unique_ptr<ModeCardButton> videoModeButton;
 
     juce::Label backgroundSectionLabel;
     std::unique_ptr<ThemeColourButton> topColourButton;

@@ -83,6 +83,7 @@ private:
         float bend = 0.0f;
         float expand = 0.0f;
         float flash = 0.0f;               // 刚发射时的爆闪 1 → 0
+        float spinMul = 1.0f;             // 镜像孪生弹为 -1，反转自转方向
         bool active = false;
         bool grazed = false;              // 是否已被自机擦弹计分
         std::array<juce::Point<float>, trailCapacity> trail {};

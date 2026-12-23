@@ -18,8 +18,12 @@
 #include "Visual/DanmakuGame.h"
 #include "Visual/CharacterSprite.h"
 #include "Visual/Layers/DanmakuLayer.h"
+#include "Visual/Layers/BuiltinLayers.h"
 #include "Core/DanmakuStore.h"
 #include "Core/PresetStore.h"
+#include "Core/EffectPresetStore.h"
+#include "Core/VideoBackground.h"
+#include "Core/PlaylistStore.h"
 #include "UI/DanmakuDialog.h"
 #include "UI/SidePanels.h"
 
@@ -51,7 +55,172 @@ void runUiSelfTest (const juce::File& outputFile)
     juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
 }
 
-void runDialogsSelfTest (const juce::File& outputDir, const juce::File& backgroundImage)
+void runEffectPresetSelfTest (const juce::File& outputDir)
+{
+    outputDir.createDirectory();
+    const auto storageDir = outputDir.getChildFile ("effect_presets_data");
+    ms::EffectPresetStore::setStorageDirectoryOverride (storageDir);
+
+    juce::String log;
+    int failures = 0;
+
+    const auto check = [&log, &failures] (bool condition, const juce::String& label)
+    {
+        log << (condition ? "PASS " : "FAIL ") << label << "\n";
+
+        if (! condition)
+            ++failures;
+    };
+
+    const auto writePng = [&outputDir] (const juce::Image& image, const juce::String& fileName)
+    {
+        auto file = outputDir.getChildFile (fileName);
+        file.deleteFile();
+
+        if (auto stream = file.createOutputStream())
+        {
+            juce::PNGImageFormat format;
+            format.writeImageToStream (image, *stream);
+        }
+    };
+
+    // 1) 保存配置：普通参数 / 区间参数 / 布尔参数 + 外观字段
+    auto layer = ms::LayerRegistry::getInstance().create ("particles");
+    check (layer != nullptr, "创建 particles 图层");
+
+    if (layer != nullptr)
+    {
+        layer->setParam ("count", 208.0f);
+        layer->setParam ("speedRange", 0.55f);
+        layer->setParam (ms::VisualizerLayer::maxParamId ("speedRange"), 2.4f);
+        layer->setParam ("link", 0.0f);
+        layer->setColour (juce::Colour (0xff112233));
+        layer->setColour2 (juce::Colour (0xff445566));
+        layer->setGradientEnabled (true);
+        layer->setOpacity (0.42f);
+        layer->setBlendMode (ms::BlendMode::screen);
+        layer->setCustomName ("我的粒子");
+
+        check (ms::EffectPresetStore::saveConfig ("particles", "荧光", *layer), "保存配置「荧光」");
+        check (ms::EffectPresetStore::saveConfig ("particles", "暗色", *layer), "保存配置「暗色」");
+
+        const auto names = ms::EffectPresetStore::listConfigs ("particles");
+        check (names.size() == 2, "配置列表数量为 2");
+        check (ms::EffectPresetStore::listConfigs ("waveform").isEmpty(), "其他效果类型无配置");
+
+        // 2) 修改图层后套用配置，验证参数与外观还原、名称与显隐不被覆盖
+        layer->setParam ("count", 30.0f);
+        layer->setParam ("speedRange", 0.2f);
+        layer->setParam (ms::VisualizerLayer::maxParamId ("speedRange"), 3.0f);
+        layer->setParam ("link", 1.0f);
+        layer->setColour (juce::Colour (0xff000000));
+        layer->setGradientEnabled (false);
+        layer->setOpacity (1.0f);
+        layer->setBlendMode (ms::BlendMode::normal);
+        layer->setVisible (false);
+
+        check (ms::EffectPresetStore::applyConfig ("particles", "荧光", *layer), "套用配置「荧光」");
+        check (std::abs (layer->getParam ("count") - 208.0f) < 0.001f, "普通参数还原");
+        check (std::abs (layer->getParam ("speedRange") - 0.55f) < 0.001f, "区间下限还原");
+        check (std::abs (layer->getParam (ms::VisualizerLayer::maxParamId ("speedRange")) - 2.4f) < 0.001f, "区间上限还原");
+        check (layer->getParam ("link") < 0.5f, "布尔参数还原");
+        check (layer->getColour() == juce::Colour (0xff112233), "主色还原");
+        check (layer->getColour2() == juce::Colour (0xff445566), "次色还原");
+        check (layer->isGradientEnabled(), "渐变开关还原");
+        check (std::abs (layer->getOpacity() - 0.42f) < 0.001f, "不透明度还原");
+        check (layer->getBlendMode() == ms::BlendMode::screen, "混合模式还原");
+        check (layer->getCustomName() == "我的粒子", "套用配置不覆盖自定义名称");
+        check (! layer->isVisible(), "套用配置不覆盖显隐状态");
+        check (! ms::EffectPresetStore::applyConfig ("particles", "不存在", *layer), "套用不存在的配置返回 false");
+
+        // 3) 同名覆盖不产生重复项
+        layer->setParam ("count", 140.0f);
+        check (ms::EffectPresetStore::saveConfig ("particles", "荧光", *layer), "同名覆盖保存");
+        check (ms::EffectPresetStore::listConfigs ("particles").size() == 2, "同名覆盖后仍为 2 个配置");
+        check (ms::EffectPresetStore::applyConfig ("particles", "荧光", *layer), "再次套用覆盖后的配置");
+        check (std::abs (layer->getParam ("count") - 140.0f) < 0.001f, "覆盖后的参数生效");
+
+        // 4) 删除
+        check (ms::EffectPresetStore::deleteConfig ("particles", "暗色"), "删除配置「暗色」");
+        check (! ms::EffectPresetStore::deleteConfig ("particles", "暗色"), "重复删除返回 false");
+        check (ms::EffectPresetStore::listConfigs ("particles").size() == 1, "删除后剩 1 个配置");
+        check (ms::EffectPresetStore::deleteConfig ("particles", "荧光"), "删除最后一个配置");
+        check (! storageDir.getChildFile ("particles.json").existsAsFile(), "最后一个配置删除后清理文件");
+    }
+
+    // 5) 外观预设序列化回归（与效果配置共用字段）
+    {
+        ms::VisualizerRenderer renderer;
+
+        if (auto particles = ms::LayerRegistry::getInstance().create ("particles"))
+        {
+            particles->setParam ("count", 133.0f);
+            particles->setParam ("speedRange", 0.3f);
+            particles->setParam (ms::VisualizerLayer::maxParamId ("speedRange"), 2.1f);
+            particles->setCustomName ("预设粒子");
+            particles->setVisible (false);
+            particles->setColour (juce::Colour (0xff123456));
+            particles->setBlendMode (ms::BlendMode::multiply);
+            renderer.addLayer (std::move (particles));
+        }
+
+        ms::Theme theme;
+        const auto json = ms::PresetStore::toJson (theme, renderer);
+        ms::VisualizerRenderer restored;
+        const auto parsed = juce::JSON::parse (juce::JSON::toString (json));
+        check (ms::PresetStore::fromJson (parsed, theme, restored), "外观预设 JSON 往返");
+        check (restored.getLayers().size() == 1, "外观预设图层数量还原");
+
+        if (! restored.getLayers().empty())
+        {
+            auto& r = *restored.getLayers()[0];
+            check (r.getTypeId() == "particles", "外观预设 typeId 还原");
+            check (r.getCustomName() == "预设粒子", "外观预设自定义名称还原");
+            check (! r.isVisible(), "外观预设显隐还原");
+            check (std::abs (r.getParam ("count") - 133.0f) < 0.001f, "外观预设普通参数还原");
+            check (std::abs (r.getParam (ms::VisualizerLayer::maxParamId ("speedRange")) - 2.1f) < 0.001f, "外观预设区间上限还原");
+            check (r.getColour() == juce::Colour (0xff123456), "外观预设颜色还原");
+            check (r.getBlendMode() == ms::BlendMode::multiply, "外观预设混合模式还原");
+        }
+    }
+
+    // 6) 界面截图：带配置下拉框的添加效果画廊、层设置里的配置预设行
+    {
+        ms::AppLookAndFeel lookAndFeel;
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+
+        if (auto layerForShot = ms::LayerRegistry::getInstance().create ("spectrum_bars"))
+        {
+            layerForShot->setParam ("bars", 120.0f);
+            ms::EffectPresetStore::saveConfig ("spectrum_bars", "120 柱", *layerForShot);
+            ms::EffectPresetStore::saveConfig ("spectrum_bars", "高柱", *layerForShot);
+        }
+
+        ms::VisualizerRenderer renderer;
+
+        if (auto bars = ms::LayerRegistry::getInstance().create ("spectrum_bars"))
+            renderer.addLayer (std::move (bars));
+
+        auto gallery = ms::createEffectGallery (renderer, nullptr);
+        writePng (gallery->createComponentSnapshot (gallery->getLocalBounds(), true, 1.0f),
+                  "gallery_with_configs.png");
+
+        ms::LayerPanel panel (renderer, nullptr);
+        panel.setSize (306, 620);
+        panel.refresh();
+        panel.selectLayer (0);
+        writePng (panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.0f),
+                  "layer_panel_config_row.png");
+
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+
+    log << (failures == 0 ? "ALL PASS" : ("FAILURES: " + juce::String (failures))) << "\n";
+    outputDir.getChildFile ("selftest_effect_presets.log").replaceWithText (log);
+}
+
+void runDialogsSelfTest (const juce::File& outputDir, const juce::File& backgroundImage,
+                         const juce::File& backgroundVideo = {})
 {
     outputDir.createDirectory();
 
@@ -74,19 +243,23 @@ void runDialogsSelfTest (const juce::File& outputDir, const juce::File& backgrou
     {
         for (auto mode : { ms::Theme::BackgroundMode::none,
                            ms::Theme::BackgroundMode::gradient,
-                           ms::Theme::BackgroundMode::image })
+                           ms::Theme::BackgroundMode::image,
+                           ms::Theme::BackgroundMode::video })
         {
             ms::Theme theme;
             theme.backgroundMode = mode;
 
             if (mode == ms::Theme::BackgroundMode::image)
                 theme.backgroundImage = backgroundImage;
+            else if (mode == ms::Theme::BackgroundMode::video)
+                theme.backgroundVideo = backgroundVideo;
 
             ms::AppearanceDialog dialog (theme, nullptr);
-            dialog.setSize (560, 620);
+            dialog.setSize (620, 620);
 
             juce::String suffix = mode == ms::Theme::BackgroundMode::none ? "none"
-                                 : mode == ms::Theme::BackgroundMode::gradient ? "gradient" : "image";
+                                 : mode == ms::Theme::BackgroundMode::gradient ? "gradient"
+                                 : mode == ms::Theme::BackgroundMode::image ? "image" : "video";
             saveSnapshot (dialog, "appearance_" + suffix + ".png");
         }
 
@@ -233,7 +406,7 @@ void runDanmakuSelfTest (const juce::File& outputDir)
 
         for (const auto& p : layerParams)
         {
-            if (p.id == "dodge" && p.isBoolean && p.defaultValue > 0.5f) hasDodgeSwitch = true;
+            if (p.id == "dodge" && p.isBoolean && p.defaultValue < 0.5f) hasDodgeSwitch = true;
             if (p.id == "moveSpeed" && ! p.isBoolean) hasSpeedParam = true;
             if (p.id == "hitbox" && ! p.isBoolean) hasHitboxParam = true;
             if (p.id == "lives" && ! p.isBoolean) hasLivesParam = true;
@@ -242,7 +415,7 @@ void runDanmakuSelfTest (const juce::File& outputDir)
 
         check (layerParams.size() == 5 && hasDodgeSwitch && hasSpeedParam && hasHitboxParam
                    && hasLivesParam && hasBombsParam,
-               "danmaku layer exposes dodge params (on by default)");
+               "danmaku layer exposes dodge params (off by default)");
     }
     else
     {
@@ -375,6 +548,28 @@ void runDanmakuSelfTest (const juce::File& outputDir)
     if (const auto* pattern = store.find (ms::DanmakuStore::sanitizeId ("泡沫双旋")))
         check (renderPattern (*pattern, 960, 540, 4.5, "danmaku_bubble.png") > 0, "bubble pattern has active bullets");
 
+    // —— 镜像：孪生弹幕 ——
+    {
+        auto plainPattern = ms::DanmakuPattern::makeDefault();
+        const auto plainActive = renderPattern (plainPattern, 960, 540, 4.0, "danmaku_mirror_off.png");
+
+        auto mirrorPattern = plainPattern;
+        mirrorPattern.set ("mirror", 1.0f);
+        mirrorPattern.set ("mirrorNormal", 0.0f);
+        const auto mirrorActive = renderPattern (mirrorPattern, 960, 540, 4.0, "danmaku_mirror.png");
+        check (mirrorActive >= plainActive + plainActive * 3 / 4, "mirror doubles active bullets");
+
+        ms::DanmakuPattern roundTrip;
+        check (roundTrip.fromJson (mirrorPattern.toJson()) && roundTrip.getBool ("mirror")
+                   && std::abs (roundTrip.get ("mirrorNormal")) < 0.01f
+                   && roundTrip.describe().contains ("镜像"),
+               "mirror params survive json round trip and appear in summary");
+
+        mirrorPattern.set ("mirrorNormal", 45.0f);
+        const auto diagActive = renderPattern (mirrorPattern, 960, 540, 4.0, "danmaku_mirror_diag.png");
+        check (diagActive > plainActive, "diagonal mirror axis still spawns twins");
+    }
+
     if (const auto* pattern = store.find (defaultId))
         check (renderPattern (*pattern, 1920, 1080, 4.0, "danmaku_default_1080p.png") > 0, "1080p render works");
 
@@ -430,6 +625,22 @@ void runDanmakuSelfTest (const juce::File& outputDir)
 
         auto appearanceImage = editor.createComponentSnapshot (editor.getLocalBounds(), true, 1.0f);
         writePng (appearanceImage, "danmaku_editor_appearance.png");
+
+        // 切到「镜像」页签再截一张，检查镜像开关与法线角度控件
+        for (auto* child : editor.getChildren())
+        {
+            if (auto* button = dynamic_cast<juce::Button*> (child))
+            {
+                if (button->getButtonText() == "镜像" && button->onClick != nullptr)
+                {
+                    button->onClick();
+                    break;
+                }
+            }
+        }
+
+        auto mirrorImage = editor.createComponentSnapshot (editor.getLocalBounds(), true, 1.0f);
+        writePng (mirrorImage, "danmaku_editor_mirror.png");
 
         // 空白新弹幕（默认参数、阵型页签）
         ms::DanmakuEditorComponent freshEditor;
@@ -1182,7 +1393,7 @@ void runDodgeSelfTest (const juce::File& outputDir)
 
             for (const auto& p : params)
             {
-                if (p.id == "dodge" && p.isBoolean && p.defaultValue > 0.5f)
+                if (p.id == "dodge" && p.isBoolean && p.defaultValue < 0.5f)
                 {
                     hasDodgeSwitch = true;
                     dodgeLabelOk = (p.name == juce::String::fromUTF8 ("弹幕游戏"));
@@ -1197,10 +1408,11 @@ void runDodgeSelfTest (const juce::File& outputDir)
                        && hasLivesParam && hasBombsParam,
                    "dodge: layer exposes 5 dodge params");
             check (dodgeLabelOk, "dodge: boolean switch is labelled 弹幕游戏");
-            check (layerForCheck->getParam ("dodge") > 0.5f && layerForCheck->getParam ("lives") == 3.0f
+            check (layerForCheck->getParam ("dodge") < 0.5f && layerForCheck->getParam ("lives") == 3.0f
                        && layerForCheck->getParam ("bombs") == 2.0f,
-                   "dodge: layer defaults initialised (dodge on, 3 lives, 2 bombs)");
+                   "dodge: layer defaults initialised (dodge off, 3 lives, 2 bombs)");
 
+            layerForCheck->setParam ("dodge", 1.0f);
             layerForCheck->setParam ("lives", 5.0f);
             layerForCheck->setParam ("bombs", 4.0f);
             layerForCheck->setParam ("moveSpeed", 0.90f);
@@ -1260,7 +1472,10 @@ void runDodgeSelfTest (const juce::File& outputDir)
             ms::VisualizerRenderer renderer;
 
             if (auto layer = registry.create (typeId))
+            {
+                layer->setParam ("dodge", 1.0f);
                 renderer.addLayer (std::move (layer));
+            }
 
             const auto renderFrames = [&] (ms::VisualizerRenderer& target, int frames, juce::Image& out)
             {
@@ -1321,7 +1536,7 @@ void runDodgeSelfTest (const juce::File& outputDir)
             writePng (liveImage, "dodge_offline_live.png");
         }
 
-        // 关闭「弹幕游戏」开关：仅保留弹幕，不绘制人物 / HUD / 提示
+        // 「弹幕游戏」默认关闭：仅保留弹幕，不绘制人物 / HUD / 提示
         {
             ms::Theme brightTheme;
             brightTheme.backgroundMode = ms::Theme::BackgroundMode::gradient;
@@ -1338,10 +1553,7 @@ void runDodgeSelfTest (const juce::File& outputDir)
             ms::VisualizerRenderer offRenderer;
 
             if (auto layer = registry.create (typeId))
-            {
-                layer->setParam ("dodge", 0.0f);
                 offRenderer.addLayer (std::move (layer));
-            }
 
             juce::Image offImage (juce::Image::ARGB, width, height, true);
             ms::AnalysisFrame frame;
@@ -1355,15 +1567,15 @@ void runDodgeSelfTest (const juce::File& outputDir)
 
             const auto offBgTop = offImage.getPixelAt (8, 10).getBrightness();
             const auto offHudPixel = offImage.getPixelAt (width / 2, 10).getBrightness();
-            check (std::abs (offHudPixel - offBgTop) < 0.02f, "dodge: disabling the game hides the HUD");
+            check (std::abs (offHudPixel - offBgTop) < 0.02f, "dodge: default-off game hides the HUD");
 
             const auto offBgBottom = offImage.getPixelAt (8, (int) (height * 0.86f)).getBrightness();
             const auto offPlayerPixel = offImage.getPixelAt (width / 2, (int) (height * 0.86f)).getBrightness();
-            check (std::abs (offPlayerPixel - offBgBottom) < 0.02f, "dodge: disabling the game hides the player sprite");
+            check (std::abs (offPlayerPixel - offBgBottom) < 0.02f, "dodge: default-off game hides the player sprite");
 
             const auto offHintBg = offImage.getPixelAt (8, height - 20).getBrightness();
             const auto offHintPixel = offImage.getPixelAt (width / 2, height - 20).getBrightness();
-            check (std::abs (offHintPixel - offHintBg) < 0.02f, "dodge: disabling the game hides control hints");
+            check (std::abs (offHintPixel - offHintBg) < 0.02f, "dodge: default-off game hides control hints");
 
             writePng (offImage, "dodge_off_live.png");
         }
@@ -1394,17 +1606,179 @@ void runDodgeSelfTest (const juce::File& outputDir)
     outputDir.getChildFile ("selftest_dodge.log").replaceWithText (log);
 }
 
+void runPlaylistSelfTest (const juce::File& outputDir)
+{
+    outputDir.createDirectory();
+
+    juce::String log;
+    int failures = 0;
+
+    const auto check = [&log, &failures] (bool condition, const juce::String& label)
+    {
+        log << (condition ? "PASS " : "FAIL ") << label << "\n";
+
+        if (! condition)
+            ++failures;
+    };
+
+    const auto writePng = [&outputDir] (const juce::Image& image, const juce::String& fileName)
+    {
+        auto file = outputDir.getChildFile (fileName);
+        file.deleteFile();
+
+        if (auto stream = file.createOutputStream())
+        {
+            juce::PNGImageFormat format;
+            format.writeImageToStream (image, *stream);
+        }
+    };
+
+    const auto makeFile = [] (const juce::File& file)
+    {
+        file.getParentDirectory().createDirectory();
+        file.replaceWithText ("demo");
+    };
+
+    // 1) 文件夹递归扫描：支持大小写扩展名、忽略非音频与隐藏层级
+    const auto library = outputDir.getChildFile ("playlist_library");
+    const auto album1 = library.getChildFile ("album1");
+    const auto disc1 = library.getChildFile ("album2").getChildFile ("disc1");
+    const auto track1 = album1.getChildFile ("01.wav");
+    const auto track2 = album1.getChildFile ("02.MP3");
+    const auto track3 = disc1.getChildFile ("03.flac");
+    const auto cover = library.getChildFile ("cover.jpg");
+    const auto readme = library.getChildFile ("readme.txt");
+
+    makeFile (track1);
+    makeFile (track2);
+    makeFile (track3);
+    makeFile (cover);
+    makeFile (readme);
+
+    const auto scanned = ms::PlaylistStore::scanFolderForAudioFiles (library);
+    check (scanned.size() == 3, "递归扫描到 3 个音频文件（忽略图片 / 文本）");
+    check (ms::PlaylistStore::scanFolderForAudioFiles (readme).isEmpty(), "非文件夹路径返回空结果");
+
+    if (scanned.size() == 3)
+    {
+        check (scanned[0] == track1, "扫描结果按路径排序 #1");
+        check (scanned[1] == track2, "扫描结果按路径排序 #2（扩展名大写 MP3）");
+        check (scanned[2] == track3, "扫描结果按路径排序 #3（子文件夹递归）");
+    }
+
+    const auto wildcard = ms::PlaylistStore::getFileChooserWildcard();
+    check (wildcard.contains ("*.wav") && wildcard.contains ("*.mp3") && wildcard.contains ("*.aac"),
+           "文件选择通配符包含常见音频格式");
+    check (ms::PlaylistStore::isSupportedAudioFile (track2), "扩展名匹配忽略大小写");
+    check (! ms::PlaylistStore::isSupportedAudioFile (cover), "图片不算音频文件");
+
+    // 2) 添加文件夹：自动扫描入列表并选中第一首新曲目，同时写入持久化状态
+    const auto stateDir = outputDir.getChildFile ("playlist_state");
+    const auto stateFile = stateDir.getChildFile ("playlist.json");
+    stateFile.deleteFile();
+    ms::PlaylistStore::setStateFileOverride (stateFile);
+
+    ms::AppLookAndFeel lookAndFeel;
+    juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+
+    {
+        ms::PlaylistPanel panel;
+        panel.setSize (306, 236);
+
+        juce::File chosenFile;
+        int chosenCalls = 0;
+        panel.onFileChosen = [&chosenFile, &chosenCalls] (const juce::File& file)
+        {
+            chosenFile = file;
+            ++chosenCalls;
+        };
+
+        const auto added = panel.addFiles (juce::StringArray (library.getFullPathName()), true);
+        check (added == 3, "添加文件夹返回新增 3 首");
+        check (panel.getNumFiles() == 3, "播放列表数量为 3");
+        check (chosenCalls == 1 && chosenFile == track1, "添加文件夹后自动选中第一首新曲目");
+        check (panel.getCurrentFile() == track1, "当前曲目为第一首新曲目");
+
+        ms::PlaylistStore::State saved;
+        check (ms::PlaylistStore::load (saved), "读取持久化状态成功");
+        check (saved.files.size() == 3, "状态文件记录 3 首曲目");
+        check (saved.currentFile == track1.getFullPathName(), "状态文件记录当前曲目");
+        check (saved.lastAddedPath == library.getFullPathName(), "状态文件记住上次添加的文件夹路径");
+
+        // 重复添加同一文件夹不会产生重复项
+        const auto readded = panel.addFiles (juce::StringArray (library.getFullPathName()), true);
+        check (readded == 0, "重复添加文件夹返回 0");
+        check (panel.getNumFiles() == 3, "重复添加不会产生重复曲目");
+        check (chosenCalls == 1, "重复添加不触发切换曲目");
+
+        // 添加单个文件：继续追加，并更新上次添加路径
+        const auto single = outputDir.getChildFile ("playlist_single").getChildFile ("04.ogg");
+        makeFile (single);
+        const auto addedSingle = panel.addFiles (juce::StringArray (single.getFullPathName()), true);
+        check (addedSingle == 1, "添加单个音频文件返回 1");
+        check (panel.getNumFiles() == 4, "播放列表数量更新为 4");
+        check (chosenCalls == 2 && chosenFile == single, "添加单个文件后选中该曲目");
+
+        ms::PlaylistStore::State savedAfterSingle;
+        check (ms::PlaylistStore::load (savedAfterSingle), "再次读取持久化状态成功");
+        check (savedAfterSingle.files.size() == 4, "状态文件记录 4 首曲目");
+        check (savedAfterSingle.currentFile == single.getFullPathName(), "状态文件更新当前曲目");
+        check (savedAfterSingle.lastAddedPath == single.getFullPathName(), "状态文件更新上次添加的文件路径");
+
+        // 不支持的文件不加入列表，也不覆盖上次添加路径
+        const auto droppedInvalid = panel.addFiles (juce::StringArray (readme.getFullPathName()), true);
+        check (droppedInvalid == 0 && panel.getNumFiles() == 4, "非音频文件不会被添加");
+
+        ms::PlaylistStore::State savedAfterInvalid;
+        check (ms::PlaylistStore::load (savedAfterInvalid), "读取无效添加后的持久化状态");
+        check (savedAfterInvalid.lastAddedPath == single.getFullPathName(), "无效添加不覆盖记住的路径");
+
+        // 3) 模拟下次启动：新建面板恢复列表与上次曲目（不自动触发播放回调）
+        ms::PlaylistPanel restored;
+        restored.setSize (306, 236);
+        int restoredChosenCalls = 0;
+        restored.onFileChosen = [&restoredChosenCalls] (const juce::File&) { ++restoredChosenCalls; };
+
+        const auto restoredCurrent = restored.restoreLastState();
+        check (restoredCurrent == single, "恢复上次选中的曲目");
+        check (restored.getNumFiles() == 4, "恢复播放列表 4 首曲目");
+        check (restoredChosenCalls == 0, "恢复状态不触发 onFileChosen（不自动播放）");
+        check (restored.getCurrentFile() == single, "恢复后的当前曲目一致");
+
+        writePng (restored.createComponentSnapshot (restored.getLocalBounds(), true, 1.0f),
+                  "playlist_panel_restored.png");
+
+        // 4) 磁盘上缺失的文件在恢复时被跳过
+        track2.deleteFile();
+
+        ms::PlaylistPanel restoredWithMissing;
+        restoredWithMissing.setSize (306, 236);
+        const auto restoredCurrent2 = restoredWithMissing.restoreLastState();
+        check (restoredWithMissing.getNumFiles() == 3, "恢复时跳过磁盘上已不存在的文件");
+        check (restoredCurrent2 == single, "缺失其他文件不影响上次曲目的恢复");
+
+        writePng (restoredWithMissing.createComponentSnapshot (restoredWithMissing.getLocalBounds(), true, 1.0f),
+                  "playlist_panel_missing.png");
+    }
+
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    ms::PlaylistStore::setStateFileOverride (juce::File());
+
+    log << (failures == 0 ? "ALL PASS" : ("FAILURES: " + juce::String (failures))) << "\n";
+    outputDir.getChildFile ("selftest_playlist.log").replaceWithText (log);
+}
+
 void runIconsSelfTest (const juce::File& outputFile)
 {
-    const std::array<ms::IconGlyph, 23> glyphs
+    const std::array<ms::IconGlyph, 25> glyphs
     {
         ms::IconGlyph::play, ms::IconGlyph::pause, ms::IconGlyph::stop, ms::IconGlyph::plus,
         ms::IconGlyph::trash, ms::IconGlyph::chevronUp, ms::IconGlyph::chevronDown,
         ms::IconGlyph::eye, ms::IconGlyph::eyeOff, ms::IconGlyph::video, ms::IconGlyph::palette,
         ms::IconGlyph::save, ms::IconGlyph::load, ms::IconGlyph::expand, ms::IconGlyph::collapse,
-        ms::IconGlyph::bgNone, ms::IconGlyph::bgColour, ms::IconGlyph::bgImage,
+        ms::IconGlyph::bgNone, ms::IconGlyph::bgColour, ms::IconGlyph::bgImage, ms::IconGlyph::bgVideo,
         ms::IconGlyph::musicNote, ms::IconGlyph::sparkle, ms::IconGlyph::speaker,
-        ms::IconGlyph::danmaku, ms::IconGlyph::restart
+        ms::IconGlyph::danmaku, ms::IconGlyph::restart, ms::IconGlyph::folder
     };
 
     const int cell = 140;
@@ -1495,6 +1869,348 @@ void runLayersSelfTest (const juce::File& outputDir)
             format.writeImageToStream (image, *stream);
         }
     }
+}
+
+void runKaleidoscopeSelfTest (const juce::File& outputDir)
+{
+    outputDir.createDirectory();
+
+    juce::String log;
+    int failures = 0;
+
+    const auto check = [&log, &failures] (bool condition, const juce::String& label)
+    {
+        log << (condition ? "PASS " : "FAIL ") << label << "\n";
+
+        if (! condition)
+            ++failures;
+    };
+
+    ms::AnalysisFrame frame;
+    frame.spectrum.resize (96);
+    frame.waveform.resize (1024);
+    frame.level = 0.7f;
+    frame.bass = 1.0f;
+    frame.mid = 0.5f;
+    frame.treble = 0.4f;
+
+    for (int k = 0; k < 96; ++k)
+        frame.spectrum[(size_t) k] = 0.25f + 0.75f * std::abs (std::sin ((float) k * 0.37f + 0.6f));
+
+    ms::Theme theme;
+    const auto renderFrames = [&] (ms::VisualizerRenderer& renderer, int width, int height, int frames)
+    {
+        juce::Image image (juce::Image::ARGB, width, height, true);
+
+        for (int i = 0; i < frames; ++i)
+        {
+            frame.bass = i == 0 ? 1.0f : 0.65f;
+            frame.spectrum[(size_t) (i % 96)] = 1.0f;
+            juce::Graphics g (image);
+            renderer.render (g, width, height, frame, (double) i / 60.0, 1.0f / 60.0f, 0.0f, theme, nullptr);
+        }
+
+        return image;
+    };
+
+    const auto writePng = [&outputDir] (const juce::Image& image, const juce::String& fileName)
+    {
+        auto file = outputDir.getChildFile (fileName);
+        file.deleteFile();
+
+        if (auto stream = file.createOutputStream())
+        {
+            juce::PNGImageFormat format;
+            format.writeImageToStream (image, *stream);
+        }
+    };
+
+    const auto makeLayer = [&] (bool multi, int count)
+    {
+        auto layer = ms::LayerRegistry::getInstance().create ("kaleidoscope");
+
+        if (layer != nullptr)
+        {
+            layer->setParam ("multi", multi ? 1.0f : 0.0f);
+            layer->setParam ("count", (float) count);
+        }
+
+        return layer;
+    };
+
+    // 1) 参数存在且默认关闭多实例；新样式与可选特效默认值正确
+    if (auto defaults = makeLayer (false, 4))
+    {
+        bool hasMulti = false;
+        bool hasCount = false;
+        bool hasStyle = false;
+        bool hasRipple = false;
+        bool hasSpark = false;
+        bool hasRings = false;
+
+        for (const auto& p : defaults->getParameters())
+        {
+            if (p.id == "multi") { hasMulti = true; check (p.isBoolean && p.defaultValue < 0.5f, "multi 为布尔参数且默认关闭"); }
+            if (p.id == "count") { hasCount = true; check (p.minValue >= 2.0f && p.defaultValue >= 2.0f, "count 默认至少 2 个实例"); }
+            if (p.id == "style")
+            {
+                hasStyle = true;
+                check (p.kind == ms::ParameterKind::choice && p.choices.size() >= 5 && p.defaultValue < 0.5f,
+                       "style 为枚举参数、至少 5 种花纹且默认经典花瓣");
+            }
+            if (p.id == "ripple") { hasRipple = true; check (p.isBoolean && p.defaultValue < 0.5f, "ripple 为布尔参数且默认关闭"); }
+            if (p.id == "spark") { hasSpark = true; check (p.isBoolean && p.defaultValue < 0.5f, "spark 为布尔参数且默认关闭"); }
+            if (p.id == "rings") { hasRings = true; check (p.isBoolean && p.defaultValue < 0.5f, "rings 为布尔参数且默认关闭"); }
+        }
+
+        check (hasMulti && hasCount, "存在 multi / count 参数");
+        check (hasStyle && hasRipple && hasSpark && hasRings, "存在 style / ripple / spark / rings 参数");
+    }
+
+    // 2) 在不同画布尺寸、实例数量与极端参数下：数量正确、互不重叠、完整位于画布内
+    const std::array<std::pair<int, int>, 6> canvases {{
+        { 1920, 1080 }, { 1080, 1920 }, { 1080, 1080 }, { 960, 540 }, { 640, 480 }, { 320, 180 }
+    }};
+
+    for (const auto& [width, height] : canvases)
+    {
+        bool allCountsOk = true;
+        bool allInside = true;
+        bool allSeparated = true;
+
+        for (int count = 2; count <= 10; ++count)
+        {
+            auto layer = makeLayer (true, count);
+
+            if (layer == nullptr)
+            {
+                allCountsOk = false;
+                break;
+            }
+
+            // 最大半径、最长花瓣、最粗线宽、最大低音脉冲：最容易重叠的极端组合
+            layer->setParam ("radius", 0.55f);
+            layer->setParam ("length", 0.4f);
+            layer->setParam ("thickness", 4.0f);
+            layer->setParam ("bass", 0.3f);
+
+            auto* kaleidoscope = static_cast<ms::KaleidoscopeLayer*> (layer.get());
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            renderFrames (renderer, width, height, 1);
+
+            const auto& instances = kaleidoscope->getMultiInstances();
+
+            if ((int) instances.size() != count)
+                allCountsOk = false;
+
+            for (size_t i = 0; i < instances.size(); ++i)
+            {
+                const auto& a = instances[i];
+
+                if (a.centre.x - a.radius < -0.01f || a.centre.x + a.radius > (float) width + 0.01f
+                    || a.centre.y - a.radius < -0.01f || a.centre.y + a.radius > (float) height + 0.01f)
+                    allInside = false;
+
+                for (size_t j = i + 1; j < instances.size(); ++j)
+                {
+                    const auto& b = instances[j];
+
+                    if (a.centre.getDistanceFrom (b.centre) + 0.01f < a.radius + b.radius)
+                        allSeparated = false;
+                }
+            }
+        }
+
+        const auto tag = juce::String (width) + "x" + juce::String (height);
+        check (allCountsOk, tag + "：2~10 个实例数量正确");
+        check (allInside, tag + "：实例完整位于画布内");
+        check (allSeparated, tag + "：实例外接圆互不重叠");
+    }
+
+    // 3) 持续渲染布局稳定；关闭再开启会重新随机；克隆体保留相同布局
+    {
+        auto layer = makeLayer (true, 4);
+
+        if (layer != nullptr)
+        {
+            auto* kaleidoscope = static_cast<ms::KaleidoscopeLayer*> (layer.get());
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            renderFrames (renderer, 960, 540, 1);
+            const auto first = kaleidoscope->getMultiInstances();
+
+            renderFrames (renderer, 960, 540, 20);
+            const auto afterFrames = kaleidoscope->getMultiInstances();
+            bool stable = first.size() == afterFrames.size();
+
+            for (size_t i = 0; stable && i < first.size(); ++i)
+                stable = first[i].centre.getDistanceFrom (afterFrames[i].centre) < 0.001f
+                         && std::abs (first[i].phase - afterFrames[i].phase) < 0.0001f;
+
+            check (stable, "持续渲染时随机布局保持稳定");
+
+            auto clone = renderer.getLayers()[0]->cloneLayer();
+
+            if (auto* cloneKaleidoscope = dynamic_cast<ms::KaleidoscopeLayer*> (clone.get()))
+            {
+                ms::VisualizerRenderer cloneRenderer;
+                cloneRenderer.addLayer (std::move (clone));
+                renderFrames (cloneRenderer, 960, 540, 1);
+                const auto& cloned = cloneKaleidoscope->getMultiInstances();
+                bool same = cloned.size() == afterFrames.size();
+
+                for (size_t i = 0; same && i < cloned.size(); ++i)
+                    same = cloned[i].centre.getDistanceFrom (afterFrames[i].centre) < 0.001f
+                           && std::abs (cloned[i].phase - afterFrames[i].phase) < 0.0001f
+                           && std::abs (cloned[i].radius - afterFrames[i].radius) < 0.001f;
+
+                check (same, "cloneLayer 保留多实例布局");
+            }
+            else
+            {
+                check (false, "cloneLayer 保留多实例布局");
+            }
+
+            renderer.getLayers()[0]->setParam ("multi", 0.0f);
+            renderFrames (renderer, 960, 540, 1);
+            renderer.getLayers()[0]->setParam ("multi", 1.0f);
+            renderFrames (renderer, 960, 540, 1);
+            const auto reopened = kaleidoscope->getMultiInstances();
+            bool changed = reopened.size() == afterFrames.size();
+
+            if (changed)
+            {
+                changed = false;
+
+                for (size_t i = 0; i < reopened.size(); ++i)
+                    if (reopened[i].centre.getDistanceFrom (afterFrames[i].centre) > 1.0f)
+                        changed = true;
+            }
+
+            check (changed, "关闭后重新开启会生成新的随机位置");
+        }
+    }
+
+    // 4) 预览截图：单实例 / 多实例（含渐变）
+    {
+        auto singleLayer = makeLayer (false, 4);
+        ms::VisualizerRenderer singleRenderer;
+        singleRenderer.addLayer (std::move (singleLayer));
+        writePng (renderFrames (singleRenderer, 1280, 720, 12), "kaleidoscope_single.png");
+    }
+
+    // 4b) 新花纹样式效果快照（单实例 + 渐变）
+    for (int styleIndex = 1; styleIndex <= 4; ++styleIndex)
+    {
+        if (auto layer = makeLayer (false, 4))
+        {
+            layer->setParam ("style", (float) styleIndex);
+            layer->setColour (juce::Colour (0xffce93d8));
+            layer->setColour2 (juce::Colour (0xff4fc3f7));
+            layer->setGradientEnabled (true);
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            writePng (renderFrames (renderer, 1280, 720, 12),
+                      "kaleidoscope_style_" + juce::String (styleIndex) + ".png");
+        }
+    }
+
+    // 4c) 可选动态特效快照：镜像万花筒 + 脉动纹路 + 星尘粒子 + 同心涟漪
+    {
+        if (auto layer = makeLayer (false, 4))
+        {
+            layer->setParam ("style", 1.0f);
+            layer->setParam ("ripple", 1.0f);
+            layer->setParam ("spark", 1.0f);
+            layer->setParam ("rings", 1.0f);
+            layer->setColour (juce::Colour (0xff80deea));
+            layer->setColour2 (juce::Colour (0xffff80ab));
+            layer->setGradientEnabled (true);
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            writePng (renderFrames (renderer, 1280, 720, 30), "kaleidoscope_optional_fx.png");
+        }
+    }
+
+    // 4d) 新样式多实例快照
+    for (int styleIndex : { 2, 3, 4 })
+    {
+        if (auto layer = makeLayer (true, 4))
+        {
+            layer->setParam ("style", (float) styleIndex);
+            layer->setColour (juce::Colour (0xffce93d8));
+            layer->setColour2 (juce::Colour (0xff4fc3f7));
+            layer->setGradientEnabled (true);
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            writePng (renderFrames (renderer, 1280, 720, 12),
+                      "kaleidoscope_style_" + juce::String (styleIndex) + "_multi.png");
+        }
+    }
+
+    // 4e) 性能采样：10 实例 1080p 打开全部可选特效时各风格平均单帧耗时
+    for (int styleIndex = 0; styleIndex <= 4; ++styleIndex)
+    {
+        auto layer = makeLayer (true, 10);
+
+        if (layer != nullptr)
+        {
+            layer->setParam ("style", (float) styleIndex);
+            layer->setParam ("ripple", 1.0f);
+            layer->setParam ("spark", 1.0f);
+            layer->setParam ("rings", 1.0f);
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            juce::Image image (juce::Image::ARGB, 1920, 1080, true);
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+
+            for (int i = 0; i < 20; ++i)
+            {
+                frame.bass = 0.8f;
+                juce::Graphics g (image);
+                renderer.render (g, 1920, 1080, frame, (double) i / 60.0, 1.0f / 60.0f, 0.0f, theme, nullptr);
+            }
+
+            const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+            log << "INFO style " << styleIndex << " (10 instances, 1080p, all fx): "
+                << juce::String (elapsed / 20.0, 2) << " ms/frame\n";
+        }
+    }
+
+    for (int count : { 4, 7, 10 })
+    {
+        auto layer = makeLayer (true, count);
+
+        if (layer != nullptr)
+        {
+            layer->setColour (juce::Colour (0xffce93d8));
+            layer->setColour2 (juce::Colour (0xff4fc3f7));
+            layer->setGradientEnabled (true);
+            ms::VisualizerRenderer renderer;
+            renderer.addLayer (std::move (layer));
+            writePng (renderFrames (renderer, 1280, 720, 12),
+                      "kaleidoscope_multi_" + juce::String (count) + ".png");
+        }
+    }
+
+    // 5) 层设置面板快照：确认多实例参数行显示正常
+    {
+        ms::AppLookAndFeel lookAndFeel;
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        ms::VisualizerRenderer renderer;
+        renderer.addLayer (makeLayer (true, 4));
+        ms::LayerPanel panel (renderer, nullptr);
+        panel.setSize (306, 1340);
+        panel.refresh();
+        panel.selectLayer (0);
+        writePng (panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.0f),
+                  "kaleidoscope_layer_panel.png");
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+
+    log << (failures == 0 ? "ALL PASS" : ("FAILURES: " + juce::String (failures))) << "\n";
+    outputDir.getChildFile ("selftest_kaleidoscope.log").replaceWithText (log);
 }
 
 void runPerfSelfTest (const juce::File& logFile)
@@ -1809,7 +2525,8 @@ void runPlaybackSelfTest (const juce::File& audioFile, const juce::File& logFile
     logFile.replaceWithText (log);
 }
 
-void runExportSelfTest (const juce::File& audioFile, const juce::File& outputFile, const juce::String& formatName)
+void runExportSelfTest (const juce::File& audioFile, const juce::File& outputFile,
+                        const juce::String& formatName, const juce::File& backgroundVideo = {})
 {
     ms::VisualizerRenderer renderer;
 
@@ -1827,6 +2544,15 @@ void runExportSelfTest (const juce::File& audioFile, const juce::File& outputFil
     addLayer ("particles", 0.7f);
 
     ms::Theme theme;
+
+    if (backgroundVideo.existsAsFile())
+    {
+        theme.backgroundMode = ms::Theme::BackgroundMode::video;
+        theme.backgroundVideo = backgroundVideo;
+        // 明暗设为 0，便于在导出帧中核对背景视频原始画面
+        theme.backgroundVideoOpacity = 0.0f;
+    }
+
     ms::ExportSettings settings;
     settings.audioFile = audioFile;
     settings.outputFile = outputFile;
@@ -1851,6 +2577,269 @@ void runExportSelfTest (const juce::File& audioFile, const juce::File& outputFil
 
     auto logFile = outputFile.getSiblingFile ("selftest_export.log");
     logFile.replaceWithText (success ? "OK" : ("FAIL: " + error));
+}
+
+void runVideoBackgroundSelfTest (const juce::File& videoFile, const juce::File& outputDir)
+{
+    outputDir.createDirectory();
+
+    juce::String log;
+    int failures = 0;
+
+    const auto check = [&log, &failures] (bool condition, const juce::String& label)
+    {
+        log << (condition ? "PASS " : "FAIL ") << label << "\n";
+
+        if (! condition)
+            ++failures;
+    };
+
+    const auto writePng = [&outputDir] (const juce::Image& image, const juce::String& fileName)
+    {
+        if (! image.isValid())
+            return;
+
+        auto file = outputDir.getChildFile (fileName);
+        file.deleteFile();
+
+        if (auto stream = file.createOutputStream())
+        {
+            juce::PNGImageFormat format;
+            format.writeImageToStream (image, *stream);
+        }
+    };
+
+    const auto imagesDiffer = [] (const juce::Image& a, const juce::Image& b)
+    {
+        if (! a.isValid() || ! b.isValid()
+            || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight())
+            return false;
+
+        const auto stepX = juce::jmax (1, a.getWidth() / 16);
+        const auto stepY = juce::jmax (1, a.getHeight() / 16);
+
+        for (int y = 0; y < a.getHeight(); y += stepY)
+            for (int x = 0; x < a.getWidth(); x += stepX)
+                if (a.getPixelAt (x, y) != b.getPixelAt (x, y))
+                    return true;
+
+        return false;
+    };
+
+    // —— 1. 主题序列化往返（PresetStore）——
+    {
+        ms::Theme theme;
+        theme.backgroundMode = ms::Theme::BackgroundMode::video;
+        theme.backgroundVideo = videoFile;
+        theme.backgroundVideoOpacity = 0.23f;
+        theme.backgroundImage = juce::File ("C:/fake/bg.png");
+        theme.backgroundImageOpacity = 0.47f;
+
+        ms::VisualizerRenderer renderer;
+        const auto state = ms::PresetStore::toJson (theme, renderer);
+
+        ms::Theme restored;
+        restored.backgroundMode = ms::Theme::BackgroundMode::gradient;
+        ms::VisualizerRenderer restoredRenderer;
+        const auto ok = ms::PresetStore::fromJson (state, restored, restoredRenderer);
+
+        check (ok, "fromJson 成功");
+        check (restored.backgroundMode == ms::Theme::BackgroundMode::video, "backgroundMode 保持视频背景");
+        check (restored.backgroundVideo == videoFile, "backgroundVideo 路径往返一致");
+        check (std::abs (restored.backgroundVideoOpacity - 0.23f) < 0.001f, "backgroundVideoOpacity 往返一致");
+        check (std::abs (restored.backgroundImageOpacity - 0.47f) < 0.001f, "backgroundImageOpacity 保持独立");
+    }
+
+    // —— 2. 渲染器：视频帧绘制 / 明暗遮罩 / 缺帧回退渐变 ——
+    {
+        ms::Theme theme;
+        theme.backgroundMode = ms::Theme::BackgroundMode::video;
+        theme.backgroundTop = juce::Colour (0xff102030);
+        theme.backgroundBottom = juce::Colour (0xff102030);
+        theme.bloomAmount = 0.0f;
+        theme.vignetteStrength = 0.0f;
+        theme.pulseStrength = 0.0f;
+        theme.grainAmount = 0.0f;
+
+        ms::VisualizerRenderer renderer;
+        ms::AnalysisFrame frame;
+
+        juce::Image redFrame (juce::Image::ARGB, 64, 36, true);
+        {
+            juce::Graphics g (redFrame);
+            g.fillAll (juce::Colour (0xffe02020));
+        }
+
+        const auto renderTo = [&] (const juce::Image* video, float dim)
+        {
+            theme.backgroundVideoOpacity = dim;
+            juce::Image out (juce::Image::ARGB, 64, 36, true);
+            {
+                juce::Graphics g (out);
+                renderer.render (g, 64, 36, frame, 0.0, 1.0f / 60.0f, 0.0f, theme, nullptr, video);
+            }
+            return out;
+        };
+
+        const auto lit = renderTo (&redFrame, 0.0f);
+        const auto litPixel = lit.getPixelAt (32, 6);
+        check (litPixel.getRed() > 200 && litPixel.getGreen() < 60 && litPixel.getBlue() < 60,
+               "视频帧按原亮度绘制（明暗=0）");
+
+        const auto dimmed = renderTo (&redFrame, 1.0f);
+        const auto dimPixel = dimmed.getPixelAt (32, 6);
+        check (dimPixel.getRed() < litPixel.getRed() - 80, "明暗遮罩使画面变暗");
+
+        const auto fallback = renderTo (nullptr, 0.0f);
+        const auto fallbackPixel = fallback.getPixelAt (32, 6);
+        check (std::abs (fallbackPixel.getRed() - 0x10) <= 2
+               && std::abs (fallbackPixel.getGreen() - 0x20) <= 2
+               && std::abs (fallbackPixel.getBlue() - 0x30) <= 2,
+               "缺少视频帧时回退为主题渐变");
+    }
+
+    // —— 3. 顺序读取器（导出路径）：按导出帧率取帧并可循环 ——
+    if (videoFile.existsAsFile())
+    {
+        ms::VideoBackgroundReader reader;
+        juce::String error;
+        const auto opened = reader.open (videoFile, "ffmpeg", 160, 90, 30, error);
+        check (opened, "打开背景视频: " + error);
+
+        if (opened)
+        {
+            juce::Image first, middle;
+            int frames = 0;
+            bool framesValid = true;
+
+            // 读取 120 帧（4 秒 @30fps），超过 2 秒测试视频长度以验证循环
+            for (int i = 0; i < 120; ++i)
+            {
+                juce::Image decoded;
+
+                if (! reader.readNextFrame (decoded) || ! decoded.isValid())
+                {
+                    framesValid = false;
+                    break;
+                }
+
+                if (i == 0)
+                    first = decoded;
+                if (i == 45)
+                    middle = decoded;
+
+                ++frames;
+            }
+
+            check (framesValid && frames == 120, "顺序读取 120 帧（4s@30fps，含循环）");
+            check (first.getWidth() == 160 && first.getHeight() == 90, "解码帧为目标尺寸 160x90");
+            check (imagesDiffer (first, middle), "不同时间点画面不同");
+
+            writePng (first, "video_bg_reader_first.png");
+            writePng (middle, "video_bg_reader_mid.png");
+
+            // 用 960x540 真实解码帧通过渲染器合成一张预览截图
+            ms::VideoBackgroundReader hiReader;
+            juce::String hiError;
+            juce::Image hiFrame;
+
+            if (hiReader.open (videoFile, "ffmpeg", 960, 540, 30, hiError)
+                && hiReader.readNextFrame (hiFrame))
+            {
+                ms::Theme theme;
+                theme.backgroundMode = ms::Theme::BackgroundMode::video;
+                theme.backgroundVideo = videoFile;
+                theme.backgroundVideoOpacity = 0.25f;
+
+                ms::VisualizerRenderer renderer;
+                ms::AnalysisFrame frame;
+                juce::Image composed (juce::Image::ARGB, 960, 540, true);
+                {
+                    juce::Graphics g (composed);
+                    renderer.render (g, 960, 540, frame, 0.0, 1.0f / 60.0f, 0.0f, theme, nullptr, &hiFrame);
+                }
+                writePng (composed, "video_bg_composed.png");
+                check (composed.getPixelAt (480, 270).getAlpha() == 255, "合成画面不透明");
+            }
+            else
+            {
+                check (false, "高分辨率背景帧解码: " + hiError);
+            }
+        }
+    }
+    else
+    {
+        check (false, "背景视频测试文件存在: " + videoFile.getFullPathName());
+    }
+
+    // —— 4. 实时解码器（预览路径）——
+    if (videoFile.existsAsFile())
+    {
+        ms::VideoBackgroundPlayer player;
+        juce::String error;
+        const auto started = player.start (videoFile, "ffmpeg", 160, 90, error);
+        check (started, "启动实时解码: " + error);
+
+        if (started)
+        {
+            juce::Image latest;
+            bool sawRunning = false;
+            const auto deadline = juce::Time::getMillisecondCounter() + 5000;
+
+            while (juce::Time::getMillisecondCounter() < deadline)
+            {
+                if (player.isRunning())
+                    sawRunning = true;
+
+                player.copyLatestFrame (latest);
+
+                if (latest.isValid())
+                    break;
+
+                juce::Thread::sleep (15);
+            }
+
+            check (sawRunning, "解码线程在运行");
+            check (latest.isValid() && latest.getWidth() == 160 && latest.getHeight() == 90,
+                   "实时解码产出 160x90 新帧");
+
+            // 等待一个后续帧
+            juce::Image next;
+            const auto nextDeadline = juce::Time::getMillisecondCounter() + 2500;
+
+            while (juce::Time::getMillisecondCounter() < nextDeadline)
+            {
+                if (player.copyLatestFrame (next))
+                    break;
+
+                juce::Thread::sleep (10);
+            }
+
+            check (next.isValid(), "实时解码持续产出后续帧");
+            check (imagesDiffer (latest, next), "后续帧画面与首帧不同");
+            check (player.hasFrame(), "hasFrame() 为 true");
+
+            player.stop();
+            check (! player.isRunning(), "stop() 后解码线程停止");
+        }
+    }
+
+    // —— 5. 异常路径 ——
+    {
+        ms::VideoBackgroundPlayer player;
+        juce::String error;
+        check (! player.start (juce::File ("C:/__not_exists__.mp4"), "ffmpeg", 160, 90, error),
+               "不存在的视频启动失败");
+        check (error.isNotEmpty(), "错误信息非空: " + error);
+
+        ms::VideoBackgroundReader reader;
+        error.clear();
+        check (! reader.open (juce::File ("C:/__not_exists__.mp4"), "ffmpeg", 160, 90, 30, error),
+               "不存在的视频无法打开");
+    }
+
+    log << (failures == 0 ? "ALL PASS" : ("FAILURES: " + juce::String (failures))) << "\n";
+    outputDir.getChildFile ("selftest_video_bg.log").replaceWithText (log);
 }
 
 class MainWindow final : public juce::DocumentWindow
@@ -1890,7 +2879,12 @@ class MusicShowApplication final : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override { return "音乐可视化播放器"; }
     const juce::String getApplicationVersion() override { return "1.0.0"; }
-    bool moreThanOneInstanceAllowed() override { return false; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        // 自检 / 图标导出命令行不参与单实例限制：应用正在运行时也能并行执行
+        const auto params = getCommandLineParameters();
+        return params.contains ("--selftest-") || params.contains ("--export-app-icon");
+    }
 
     void initialise (const juce::String& commandLine) override
     {
@@ -1926,6 +2920,15 @@ public:
             return;
         }
 
+        const auto effectPresetTestIndex = arguments.indexOf ("--selftest-effect-presets");
+
+        if (effectPresetTestIndex >= 0 && arguments.size() > effectPresetTestIndex + 1)
+        {
+            runEffectPresetSelfTest (juce::File (arguments[effectPresetTestIndex + 1]));
+            quit();
+            return;
+        }
+
         const auto dialogsTestIndex = arguments.indexOf ("--selftest-dialogs");
 
         if (dialogsTestIndex >= 0 && arguments.size() > dialogsTestIndex + 1)
@@ -1933,7 +2936,20 @@ public:
             const auto bgImage = arguments.size() > dialogsTestIndex + 2
                                    ? juce::File (arguments[dialogsTestIndex + 2])
                                    : juce::File();
-            runDialogsSelfTest (juce::File (arguments[dialogsTestIndex + 1]), bgImage);
+            const auto bgVideo = arguments.size() > dialogsTestIndex + 3
+                                   ? juce::File (arguments[dialogsTestIndex + 3])
+                                   : juce::File();
+            runDialogsSelfTest (juce::File (arguments[dialogsTestIndex + 1]), bgImage, bgVideo);
+            quit();
+            return;
+        }
+
+        const auto videoBgTestIndex = arguments.indexOf ("--selftest-video-bg");
+
+        if (videoBgTestIndex >= 0 && arguments.size() > videoBgTestIndex + 2)
+        {
+            runVideoBackgroundSelfTest (juce::File (arguments[videoBgTestIndex + 1]),
+                                        juce::File (arguments[videoBgTestIndex + 2]));
             quit();
             return;
         }
@@ -1961,6 +2977,24 @@ public:
         if (layersTestIndex >= 0 && arguments.size() > layersTestIndex + 1)
         {
             runLayersSelfTest (juce::File (arguments[layersTestIndex + 1]));
+            quit();
+            return;
+        }
+
+        const auto kaleidoscopeTestIndex = arguments.indexOf ("--selftest-kaleidoscope");
+
+        if (kaleidoscopeTestIndex >= 0 && arguments.size() > kaleidoscopeTestIndex + 1)
+        {
+            runKaleidoscopeSelfTest (juce::File (arguments[kaleidoscopeTestIndex + 1]));
+            quit();
+            return;
+        }
+
+        const auto playlistTestIndex = arguments.indexOf ("--selftest-playlist");
+
+        if (playlistTestIndex >= 0 && arguments.size() > playlistTestIndex + 1)
+        {
+            runPlaylistSelfTest (juce::File (arguments[playlistTestIndex + 1]));
             quit();
             return;
         }
@@ -2001,10 +3035,14 @@ public:
             const auto formatName = arguments.size() > testIndex + 3
                                       ? arguments[testIndex + 3].toLowerCase()
                                       : juce::String ("mp4");
+            // 可选第 5 个参数指定背景视频（主题切换为视频背景模式）
+            const auto bgVideo = arguments.size() > testIndex + 4
+                                   ? juce::File (arguments[testIndex + 4])
+                                   : juce::File();
 
             runExportSelfTest (juce::File (arguments[testIndex + 1]),
                                juce::File (arguments[testIndex + 2]),
-                               formatName);
+                               formatName, bgVideo);
             quit();
             return;
         }
