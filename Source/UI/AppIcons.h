@@ -31,7 +31,12 @@ enum class IconGlyph
     speaker,
     danmaku,
     restart,
-    folder
+    folder,
+    repeat,
+    repeatOne,
+    shuffle,
+    sequential,
+    next
 };
 
 /** 把图标绘制成可填充路径（24x24 设计网格，等比缩放进 area）。 */

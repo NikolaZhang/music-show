@@ -49,6 +49,7 @@ private:
     IconButton clearBackgroundButton { "清除背景图", IconGlyph::trash, IconButton::Style::ghost };
     juce::Label opacityLabel;
     juce::Slider opacitySlider;
+    juce::ToggleButton videoAudioToggle { "播放视频音频" };
 
     juce::Label coloursSectionLabel;
     std::unique_ptr<ThemeColourButton> accentButton;

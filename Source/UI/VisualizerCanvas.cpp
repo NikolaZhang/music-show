@@ -36,7 +36,7 @@ VisualizerCanvas::~VisualizerCanvas()
 {
     vblankAttachment.reset();
     stopTimer();
-    videoPlayer.reset();
+    stopVideoPlayer();
 }
 
 void VisualizerCanvas::resized()
@@ -82,6 +82,18 @@ void VisualizerCanvas::refreshBackground()
     repaint();
 }
 
+void VisualizerCanvas::stopVideoPlayer()
+{
+    // 先注销辅助音源：返回后音频回调不会再访问 videoPlayer 内部的音轨播放器
+    audio.setAuxiliarySource (nullptr);
+
+    if (videoPlayer != nullptr)
+    {
+        videoPlayer->stop();
+        videoPlayer.reset();
+    }
+}
+
 void VisualizerCanvas::loadBackgroundIfNeeded()
 {
     if (loadedBackgroundFile != theme.backgroundImage)
@@ -100,32 +112,28 @@ void VisualizerCanvas::loadBackgroundIfNeeded()
     // ===== 视频背景 =====
     const bool isVideoMode = theme.backgroundMode == Theme::BackgroundMode::video;
     const bool videoFileExists = theme.backgroundVideo.existsAsFile();
+    const bool playVideoAudio = theme.backgroundVideoAudio;
 
     // 仅在视频背景模式下且文件存在时保持解码器运行；其他情况一律停止以释放 ffmpeg 进程
     if (! isVideoMode || ! videoFileExists)
     {
         if (videoPlayer != nullptr)
-        {
-            videoPlayer->stop();
-            videoPlayer.reset();
-        }
+            stopVideoPlayer();
 
         // 清空已加载记录：再次进入视频背景模式（或文件重新出现）时需要重新启动解码器
         loadedVideoFile = juce::File();
+        loadedVideoAudio = false;
         videoBackgroundFrame = juce::Image();
         videoBackgroundError.clear();
         return;
     }
 
-    if (loadedVideoFile != theme.backgroundVideo)
+    if (loadedVideoFile != theme.backgroundVideo || loadedVideoAudio != playVideoAudio)
     {
         loadedVideoFile = theme.backgroundVideo;
+        loadedVideoAudio = playVideoAudio;
 
-        if (videoPlayer != nullptr)
-        {
-            videoPlayer->stop();
-            videoPlayer.reset();
-        }
+        stopVideoPlayer();
 
         videoBackgroundFrame = juce::Image();
         videoBackgroundError.clear();
@@ -133,9 +141,11 @@ void VisualizerCanvas::loadBackgroundIfNeeded()
         auto candidate = std::make_unique<VideoBackgroundPlayer>();
         juce::String errorMessage;
 
-        if (candidate->start (loadedVideoFile, "ffmpeg", videoPreviewWidth, videoPreviewHeight, errorMessage))
+        if (candidate->start (loadedVideoFile, "ffmpeg", videoPreviewWidth, videoPreviewHeight,
+                              errorMessage, playVideoAudio))
         {
             videoPlayer = std::move (candidate);
+            audio.setAuxiliarySource (videoPlayer->getAudioSource());
         }
         else
         {
@@ -152,8 +162,7 @@ void VisualizerCanvas::loadBackgroundIfNeeded()
         if (! videoPlayer->isRunning())
         {
             // 解码进程意外退出（例如 ffmpeg 无法解码该文件）：停止并回退为颜色渐变
-            videoPlayer->stop();
-            videoPlayer.reset();
+            stopVideoPlayer();
             videoBackgroundFrame = juce::Image();
             videoBackgroundError = "无法解码背景视频（请确认已安装 ffmpeg 且文件有效）";
         }

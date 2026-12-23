@@ -3555,14 +3555,14 @@ void SoundSphereLayer::render (juce::Graphics& g, const VisualContext& context)
         }
     }
 
-    // 经线弧（南北极半圈），0 表示自动取纬线数量的一半
+    // 经线弧（南北极半圈），绕整圈分布；0 表示自动取纬线数量的一半
     const auto meridians = meridiansParam <= 0 ? juce::jmax (4, rings / 2)
                                                : juce::jlimit (1, 24, meridiansParam);
-    const auto meridianPoints = juce::jmax (24, points / 2);
+    const auto meridianPoints = points;
 
     for (int m = 0; m < meridians; ++m)
     {
-        const auto theta = juce::MathConstants<float>::pi * (float) m / (float) meridians;
+        const auto theta = juce::MathConstants<float>::twoPi * (float) m / (float) meridians;
         projected.clear();
 
         for (int j = 0; j <= meridianPoints; ++j)

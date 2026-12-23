@@ -33,6 +33,12 @@ namespace DanmakuAim
     enum Mode { fixedAngle = 0, towardTarget, awayFromTarget, randomDirection };
 }
 
+/** 弹道轨迹形态（对应参数 motion）。 */
+namespace DanmakuMotion
+{
+    enum Kind { standard = 0, wave, orbit, bounce, boomerang };
+}
+
 /** 弹型（对应参数 bullet）。 */
 namespace DanmakuBullet
 {

@@ -250,6 +250,14 @@ void DanmakuEngine::fireShot (float aspect, float /*frameBass*/)
             bullet->expand = expand;
             bullet->spinMul = spinMul;
             bullet->flash = 1.0f;
+            bullet->originX = x;
+            bullet->originY = y;
+            bullet->baseDirX = std::cos (heading);
+            bullet->baseDirY = std::sin (heading);
+            bullet->orbitRadius = 0.0f;
+            bullet->orbitAngle = heading;
+            bullet->waveOffset = 0.0f;
+            bullet->trailTimer = 0.0f;
             bullet->trailHead = 0;
             bullet->trailCount = 1;
             bullet->trail[0] = { bullet->x, bullet->y };
@@ -401,6 +409,10 @@ void DanmakuEngine::update (float deltaSeconds, const AnalysisFrame& frame, int 
     // ---- 弹体运动 ----
     const float margin = 0.18f;
     const float maxX = aspect + margin;
+    const int motionMode = pattern.getChoice ("motion");
+    const float waveAmp = juce::jlimit (0.0f, 0.2f, pattern.get ("waveAmp"));
+    const float waveFreq = juce::jlimit (0.05f, 4.0f, pattern.get ("waveFreq"));
+    constexpr float trailSampleInterval = 0.03f;
 
     for (auto& bullet : pool)
     {
@@ -416,24 +428,108 @@ void DanmakuEngine::update (float deltaSeconds, const AnalysisFrame& frame, int 
             continue;
         }
 
-        const bool changedMotion = bullet.accel != 0.0f || bullet.bend != 0.0f;
-
-        if (changedMotion)
+        if (motionMode == DanmakuMotion::boomerang)
         {
-            if (bullet.accel != 0.0f)
-                bullet.speed = juce::jmax (0.0f, bullet.speed + bullet.accel * dt);
+            // 回旋：沿初始方向做一次「飞出 → 减速 → 折返」的简谐往返，始终经过发射点
+            const float t = juce::jlimit (0.0f, 1.0f, bullet.age / bullet.life);
+            const float distance = (bullet.speed * bullet.life / pi) * std::sin (pi * t);
+            const float velocity = bullet.speed * std::cos (pi * t);
 
-            if (bullet.bend != 0.0f)
-                bullet.heading += bullet.bend * dt;
+            bullet.x = bullet.originX + bullet.baseDirX * distance;
+            bullet.y = bullet.originY + bullet.baseDirY * distance;
+            bullet.vx = bullet.baseDirX * velocity;
+            bullet.vy = bullet.baseDirY * velocity;
+            bullet.heading = velocity >= 0.0f ? std::atan2 (bullet.baseDirY, bullet.baseDirX)
+                                              : std::atan2 (-bullet.baseDirY, -bullet.baseDirX);
+        }
+        else
+        {
+            const bool changedMotion = bullet.accel != 0.0f || bullet.bend != 0.0f;
 
-            bullet.vx = std::cos (bullet.heading) * bullet.speed;
-            bullet.vy = std::sin (bullet.heading) * bullet.speed;
+            if (changedMotion)
+            {
+                if (bullet.accel != 0.0f)
+                    bullet.speed = juce::jmax (0.0f, bullet.speed + bullet.accel * dt);
+
+                if (bullet.bend != 0.0f && motionMode != DanmakuMotion::orbit)
+                    bullet.heading += bullet.bend * dt;
+
+                bullet.vx = std::cos (bullet.heading) * bullet.speed;
+                bullet.vy = std::sin (bullet.heading) * bullet.speed;
+            }
+
+            switch (motionMode)
+            {
+                case DanmakuMotion::wave:
+                {
+                    // 波浪：在基准速度上叠加垂直于飞行方向的简谐摆动（用增量位移避免轨迹漂移）
+                    bullet.x += bullet.vx * dt;
+                    bullet.y += bullet.vy * dt;
+
+                    const float offset = bullet.spinMul * waveAmp
+                                       * std::sin (twoPi * waveFreq * bullet.age + bullet.phase);
+                    const float delta = offset - bullet.waveOffset;
+
+                    if (std::abs (delta) > 1.0e-7f && bullet.speed > 1.0e-4f)
+                    {
+                        const float inv = 1.0f / bullet.speed;
+                        bullet.x += -bullet.vy * inv * delta;
+                        bullet.y +=  bullet.vx * inv * delta;
+                    }
+
+                    bullet.waveOffset = offset;
+                    break;
+                }
+
+                case DanmakuMotion::orbit:
+                {
+                    // 环绕：绕发射点做半径不断外扩的螺旋（轨迹频率 = 每秒旋转圈数，镜像孪生弹反向旋转）
+                    const float omega = twoPi * waveFreq * bullet.spinMul;
+                    bullet.orbitRadius += bullet.speed * dt;
+                    bullet.orbitAngle += omega * dt;
+
+                    const float ca = std::cos (bullet.orbitAngle);
+                    const float sa = std::sin (bullet.orbitAngle);
+                    const float r = bullet.orbitRadius;
+                    const float tangential = r * omega;
+
+                    bullet.x = bullet.originX + ca * r;
+                    bullet.y = bullet.originY + sa * r;
+                    bullet.vx = bullet.speed * ca - tangential * sa;
+                    bullet.vy = bullet.speed * sa + tangential * ca;
+                    bullet.heading = std::atan2 (bullet.vy, bullet.vx);
+                    break;
+                }
+
+                case DanmakuMotion::bounce:
+                {
+                    // 反弹：碰到画面四条边时反射方向，直到寿命结束
+                    bullet.x += bullet.vx * dt;
+                    bullet.y += bullet.vy * dt;
+                    bool bounced = false;
+
+                    if (bullet.x < 0.0f) { bullet.x = -bullet.x; bullet.vx = -bullet.vx; bounced = true; }
+                    else if (bullet.x > aspect) { bullet.x = 2.0f * aspect - bullet.x; bullet.vx = -bullet.vx; bounced = true; }
+
+                    if (bullet.y < 0.0f) { bullet.y = -bullet.y; bullet.vy = -bullet.vy; bounced = true; }
+                    else if (bullet.y > 1.0f) { bullet.y = 2.0f - bullet.y; bullet.vy = -bullet.vy; bounced = true; }
+
+                    if (bounced)
+                        bullet.heading = std::atan2 (bullet.vy, bullet.vx);
+                    break;
+                }
+
+                case DanmakuMotion::standard:
+                default:
+                    bullet.x += bullet.vx * dt;
+                    bullet.y += bullet.vy * dt;
+                    break;
+            }
         }
 
-        bullet.x += bullet.vx * dt;
-        bullet.y += bullet.vy * dt;
-
-        if (bullet.x < -margin || bullet.x > maxX || bullet.y < -margin || bullet.y > 1.0f + margin)
+        // 回旋轨迹会飞向画面外再折返，不能按越界提前回收
+        if (motionMode != DanmakuMotion::boomerang
+            && (bullet.x < -margin || bullet.x > maxX || bullet.y < -margin || bullet.y > 1.0f + margin))
         {
             bullet.active = false;
             --activeCount;
@@ -442,11 +538,18 @@ void DanmakuEngine::update (float deltaSeconds, const AnalysisFrame& frame, int 
 
         bullet.flash = juce::jmax (0.0f, bullet.flash - dt * 5.0f);
 
-        bullet.trailHead = (bullet.trailHead + 1) % trailCapacity;
-        bullet.trail[(size_t) bullet.trailHead] = { bullet.x, bullet.y };
+        // 拖尾按固定时间间隔采样，不同帧率下拖尾的时间跨度保持一致
+        bullet.trailTimer += dt;
 
-        if (bullet.trailCount < trailCapacity)
-            ++bullet.trailCount;
+        if (bullet.trailTimer >= trailSampleInterval)
+        {
+            bullet.trailTimer = std::fmod (bullet.trailTimer, trailSampleInterval);
+            bullet.trailHead = (bullet.trailHead + 1) % trailCapacity;
+            bullet.trail[(size_t) bullet.trailHead] = { bullet.x, bullet.y };
+
+            if (bullet.trailCount < trailCapacity)
+                ++bullet.trailCount;
+        }
     }
 }
 
@@ -596,6 +699,7 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
 
     // ---- 按颜色分桶，批量提交路径 ----
     constexpr int bucketCount = 16;
+    constexpr int trailBands = 3;
 
     struct Bucket
     {
@@ -604,8 +708,7 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
         juce::Path glowInner;
         juce::Path body;
         juce::Path core;
-        juce::Path trailNear;
-        juce::Path trailFar;
+        std::array<juce::Path, (size_t) trailBands> trail;
         bool used = false;
     };
 
@@ -759,30 +862,42 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
             }
         }
 
-        // 拖尾：用最近的轨迹点连成折线
+        // 拖尾：按采样点连成连续曲线，靠近弹体的区段粗且亮，越远越细越淡（光带锥形渐隐）
         if (trailPoints > 0 && bullet.trailCount > 1)
         {
             const int used = juce::jmin (trailPoints, bullet.trailCount);
+            const int segments = used - 1;
+            int currentBand = -1;
 
-            for (int step = 0; step < used - 1; ++step)
+            for (int step = 0; step < segments; ++step)
             {
                 const int newerIdx = (bullet.trailHead - step + trailCapacity) % trailCapacity;
                 const int olderIdx = (bullet.trailHead - step - 1 + trailCapacity) % trailCapacity;
-                const auto& pNew = bullet.trail[(size_t) newerIdx];
-                const auto& pOld = bullet.trail[(size_t) olderIdx];
-                juce::Path& target = (step * 2 < used) ? bucket.trailNear : bucket.trailFar;
+                const float nx = bullet.trail[(size_t) newerIdx].x * h;
+                const float ny = bullet.trail[(size_t) newerIdx].y * h;
+                const float ox = bullet.trail[(size_t) olderIdx].x * h;
+                const float oy = bullet.trail[(size_t) olderIdx].y * h;
 
-                target.startNewSubPath (pOld.x * h, pOld.y * h);
-                target.lineTo (pNew.x * h, pNew.y * h);
+                const int band = juce::jmin (trailBands - 1, (step * trailBands) / segments);
+                juce::Path& target = bucket.trail[(size_t) band];
+
+                if (band != currentBand)
+                {
+                    target.startNewSubPath (nx, ny);
+                    currentBand = band;
+                }
+
+                target.lineTo (ox, oy);
             }
         }
     }
 
     // ---- 逐桶绘制 ----
-    const float trailNearAlpha = 0.44f * trailAmount;
-    const float trailFarAlpha = 0.18f * trailAmount;
+    constexpr float trailBandAlpha[trailBands] = { 0.66f, 0.40f, 0.18f };
+    constexpr float trailBandWidth[trailBands] = { 1.00f, 0.62f, 0.32f };
+    constexpr float trailBandBright[trailBands] = { 0.16f, 0.06f, 0.0f };
     const float trailThickness = juce::jmax (1.2f * pxScale,
-                                             sizeAvg * pxScale * (0.36f + 0.42f * trailAmount) * bassPulse);
+                                             sizeAvg * pxScale * (0.30f + 0.40f * trailAmount) * bassPulse);
     const float glowAlpha = juce::jlimit (0.0f, 1.0f, (0.07f + 0.12f * glow) * (1.0f + sparkle * 1.15f));
 
     for (int i = 0; i < bucketCount; ++i)
@@ -800,20 +915,19 @@ void DanmakuEngine::render (juce::Graphics& g, int width, int height, const Danm
 
         if (trailPoints > 0)
         {
-            if (! bucket.trailFar.isEmpty())
+            // 由远到近逐段描边：远段细而淡、近段粗而亮，形成锥形渐隐的光带
+            for (int band = trailBands - 1; band >= 0; --band)
             {
-                g.setColour (base.withAlpha (trailFarAlpha));
-                g.strokePath (bucket.trailFar, juce::PathStrokeType (trailThickness * 0.8f,
-                                                                     juce::PathStrokeType::curved,
-                                                                     juce::PathStrokeType::rounded));
-            }
+                const auto& bandPath = bucket.trail[(size_t) band];
 
-            if (! bucket.trailNear.isEmpty())
-            {
-                g.setColour (base.withAlpha (trailNearAlpha));
-                g.strokePath (bucket.trailNear, juce::PathStrokeType (trailThickness,
-                                                                      juce::PathStrokeType::curved,
-                                                                      juce::PathStrokeType::rounded));
+                if (bandPath.isEmpty())
+                    continue;
+
+                const auto colour = trailBandBright[band] > 0.0f ? base.brighter (trailBandBright[band]) : base;
+                g.setColour (colour.withAlpha (juce::jlimit (0.0f, 1.0f, trailBandAlpha[band] * trailAmount)));
+                g.strokePath (bandPath, juce::PathStrokeType (trailThickness * trailBandWidth[band],
+                                                              juce::PathStrokeType::curved,
+                                                              juce::PathStrokeType::rounded));
             }
         }
 

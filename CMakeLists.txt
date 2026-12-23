@@ -41,6 +41,8 @@ target_sources(MusicShow PRIVATE
     Source/UI/VisualizerCanvas.cpp
     Source/UI/ParamWidgets.cpp
     Source/UI/SidePanels.cpp
+    Source/UI/EffectGallery.cpp
+    Source/UI/PresetGallery.cpp
     Source/UI/DanmakuDialog.cpp
     Source/UI/AppearanceDialog.cpp
     Source/UI/ExportDialog.cpp

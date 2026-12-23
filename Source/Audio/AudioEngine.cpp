@@ -70,6 +70,12 @@ AudioEngine::AudioEngine()
 AudioEngine::~AudioEngine()
 {
     deviceManager.removeAudioCallback (&sourcePlayer);
+
+    {
+        const juce::ScopedLock lock (auxiliaryLock);
+        auxiliarySource = nullptr;
+    }
+
     sourcePlayer.setSource (nullptr);
     transport.setSource (nullptr);
     tapSource.reset();
@@ -79,6 +85,7 @@ AudioEngine::~AudioEngine()
 
 void AudioEngine::CallbackMonitor::prepareToPlay (int samplesPerBlockExpected, double sampleRate)
 {
+    owner.deviceSampleRate = sampleRate > 0.0 ? sampleRate : 48000.0;
     owner.transport.prepareToPlay (samplesPerBlockExpected, sampleRate);
 }
 
@@ -108,6 +115,15 @@ void AudioEngine::CallbackMonitor::getNextAudioBlock (const juce::AudioSourceCha
     ++owner.totalCallbackBlocks;
 
     owner.transport.getNextAudioBlock (info);
+
+    if (info.buffer != nullptr && info.numSamples > 0)
+    {
+        const juce::ScopedLock lock (owner.auxiliaryLock);
+
+        if (owner.auxiliarySource != nullptr)
+            owner.auxiliarySource->addToBuffer (*info.buffer, info.startSample,
+                                               info.numSamples, owner.deviceSampleRate);
+    }
 }
 
 AudioEngine::CallbackStats AudioEngine::getCallbackStats() const noexcept
@@ -148,7 +164,6 @@ bool AudioEngine::loadFile (const juce::File& file, juce::String& errorMessage)
 
     transport.setSource (tapSource.get(), 32768, &readAheadThread, sourceSampleRate);
     transport.setPosition (0.0);
-    transport.setGain (1.0f);
 
     currentFile = file;
     errorMessage.clear();
@@ -207,6 +222,11 @@ bool AudioEngine::hasFile() const
     return readerSource != nullptr;
 }
 
+bool AudioEngine::hasStreamFinished() const
+{
+    return transport.hasStreamFinished();
+}
+
 double AudioEngine::getPosition() const
 {
     return transport.getCurrentPosition();
@@ -229,7 +249,14 @@ void AudioEngine::setPosition (double seconds)
 
 void AudioEngine::setGain (float gain)
 {
-    transport.setGain (juce::jlimit (0.0f, 2.0f, gain));
+    // 在混音输出端统一施加音量，使音乐与辅助音源（视频背景原声）同时受音量滑块控制
+    sourcePlayer.setGain (juce::jlimit (0.0f, 2.0f, gain));
+}
+
+void AudioEngine::setAuxiliarySource (AuxiliarySource* source)
+{
+    const juce::ScopedLock lock (auxiliaryLock);
+    auxiliarySource = source;
 }
 
 } // namespace ms

@@ -2,9 +2,7 @@
 #include "AppLookAndFeel.h"
 #include "AppearanceDialog.h"
 #include "ExportDialog.h"
-#include "../Visual/LayerRegistry.h"
 #include "../Core/DanmakuStore.h"
-#include "../Core/StylePresets.h"
 #include <cmath>
 
 namespace ms
@@ -153,7 +151,7 @@ private:
 MainComponent::MainComponent()
     : canvas (audio, analyzer, renderer, theme),
       playlistPanel(),
-      layerPanel (renderer, [this] { canvas.repaint(); })
+      layerPanel (renderer, theme, [this] { canvas.repaint(); })
 {
     setOpaque (true);
 
@@ -194,39 +192,11 @@ MainComponent::MainComponent()
     volumeSlider.setTooltip ("音量");
     volumeSlider.onValueChange = [this] { audio.setGain ((float) volumeSlider.getValue()); };
 
-    presetComboBox.setTextWhenNothingSelected ("选择预设…");
-    presetComboBox.setTextWhenNoChoicesAvailable ("（尚无预设）");
-    presetComboBox.setTooltip ("已保存的外观预设");
-    presetComboBox.onChange = [this]
-    {
-        const auto name = presetComboBox.getText();
-
-        if (name.isNotEmpty())
-            applyPreset (name);
-    };
-
-    styleComboBox.setTextWhenNothingSelected ("一键风格…");
-    styleComboBox.setTooltip ("一键应用风格预设（图层组合 + 配色）");
-    styleComboBox.addItem ("赛博朋克", 1);
-    styleComboBox.addItem ("极简", 2);
-    styleComboBox.addItem ("蒸汽波", 3);
-    styleComboBox.addItem ("海洋", 4);
-    styleComboBox.addItem ("节日", 5);
-
-    styleComboBox.onChange = [this]
-    {
-        const auto id = styleComboBox.getSelectedId();
-
-        if (id <= 0)
-            return;
-
-        StylePresets::apply ((StylePresets::Preset) (id - 1), theme, renderer);
-        layerPanel.refresh();
-        canvas.refreshBackground();
-        syncBackgroundModeUi();
-        repaint();
-        setStatus ("已应用风格预设，背景已切换为自定义颜色。");
-    };
+    presetGalleryButton.setLabelText ("风格与预设");
+    presetGalleryButton.setIconSize (16.0f);
+    presetGalleryButton.setLabelFontHeight (12.5f);
+    presetGalleryButton.setTooltip ("打开风格与预设画廊（一键风格 / 已保存预设 / 保存当前为预设）");
+    presetGalleryButton.onClick = [this] { openPresetGallery(); };
 
     bpmLabel.setFont (uiFont (11.5f, true));
     bpmLabel.setColour (juce::Label::textColourId, juce::Colour (0xffffd319));
@@ -234,17 +204,11 @@ MainComponent::MainComponent()
     bpmLabel.setText ("BPM --", juce::dontSendNotification);
 
     playButton.onClick = [this] { togglePlayback(); };
+    nextButton.onClick = [this] { playNextTrack(); };
     stopButton.onClick = [this] { stopPlayback(); };
+    playbackModeButton.onClick = [this] { cyclePlaybackMode(); };
     appearanceButton.onClick = [this] { openAppearanceDialog(); };
     exportButton.onClick = [this] { openExportDialog(); };
-    presetSaveButton.onClick = [this] { openPresetSaveDialog(); };
-    presetLoadButton.onClick = [this]
-    {
-        const auto name = presetComboBox.getText();
-
-        if (name.isNotEmpty())
-            applyPreset (name);
-    };
 
     fullscreenButton.onClick = [this]
     {
@@ -252,13 +216,11 @@ MainComponent::MainComponent()
     };
 
     playButton.setTooltip ("播放 / 暂停");
+    nextButton.setTooltip ("下一曲（按当前播放模式选择下一首并开始播放）");
     stopButton.setTooltip ("停止播放");
     appearanceButton.setTooltip ("外观与背景设置（背景模式 / 主题色彩 / HUD）");
     exportButton.setTooltip ("导出视频");
     fullscreenButton.setTooltip ("全屏演示（Esc 或 F11 退出，也可双击画布切换）");
-    presetSaveButton.setTooltip ("把当前外观保存为预设");
-    presetLoadButton.setTooltip ("加载所选预设");
-
     exportButton.setLabelText ("导出视频");
     exportButton.setIconSize (16.0f);
     exportButton.setLabelFontHeight (12.5f);
@@ -292,7 +254,9 @@ MainComponent::MainComponent()
                              static_cast<juce::Component*> (&titleLabel),
                              static_cast<juce::Component*> (&subtitleLabel),
                              static_cast<juce::Component*> (&playButton),
+                             static_cast<juce::Component*> (&nextButton),
                              static_cast<juce::Component*> (&stopButton),
+                             static_cast<juce::Component*> (&playbackModeButton),
                              static_cast<juce::Component*> (&positionSlider),
                              static_cast<juce::Component*> (&timeLabel),
                              static_cast<juce::Component*> (&volumeIcon),
@@ -300,10 +264,7 @@ MainComponent::MainComponent()
                              static_cast<juce::Component*> (&appearanceButton),
                              static_cast<juce::Component*> (&exportButton),
                              static_cast<juce::Component*> (&fullscreenButton),
-                             static_cast<juce::Component*> (&presetSaveButton),
-                             static_cast<juce::Component*> (&presetComboBox),
-                             static_cast<juce::Component*> (&presetLoadButton),
-                             static_cast<juce::Component*> (&styleComboBox),
+                             static_cast<juce::Component*> (&presetGalleryButton),
                              static_cast<juce::Component*> (&bpmLabel),
                              static_cast<juce::Component*> (&statusLabel) })
         addAndMakeVisible (*component);
@@ -337,7 +298,7 @@ MainComponent::MainComponent()
         setStatus ("已恢复上次的播放列表（" + juce::String (playlistPanel.getNumFiles()) + " 首），双击曲目开始播放。");
 
     syncBackgroundModeUi();
-    refreshPresetList();
+    syncPlaybackModeUi();
     layerPanel.refresh();
 
     audio.setGain ((float) volumeSlider.getValue());
@@ -538,8 +499,12 @@ void MainComponent::resized()
         row1.removeFromLeft (18);
         playButton.setBounds (row1.removeFromLeft (42).withSizeKeepingCentre (42, 42));
         row1.removeFromLeft (8);
+        nextButton.setBounds (row1.removeFromLeft (38).withSizeKeepingCentre (38, 38));
+        row1.removeFromLeft (8);
         stopButton.setBounds (row1.removeFromLeft (38).withSizeKeepingCentre (38, 38));
-        row1.removeFromLeft (18);
+        row1.removeFromLeft (10);
+        playbackModeButton.setBounds (row1.removeFromLeft (34).withSizeKeepingCentre (34, 34));
+        row1.removeFromLeft (12);
 
         // 右侧：时间 / BPM / 音量
         timeLabel.setBounds (row1.removeFromRight (106));
@@ -568,13 +533,7 @@ void MainComponent::resized()
         appearanceButton.setBounds (row2.removeFromRight (34).withSizeKeepingCentre (34, 34));
         row2.removeFromRight (10);
 
-        styleComboBox.setBounds (row2.removeFromLeft (148).withSizeKeepingCentre (148, 34));
-        row2.removeFromLeft (8);
-        presetComboBox.setBounds (row2.removeFromLeft (168).withSizeKeepingCentre (168, 34));
-        row2.removeFromLeft (6);
-        presetSaveButton.setBounds (row2.removeFromLeft (34).withSizeKeepingCentre (34, 34));
-        row2.removeFromLeft (4);
-        presetLoadButton.setBounds (row2.removeFromLeft (34).withSizeKeepingCentre (34, 34));
+        presetGalleryButton.setBounds (row2.removeFromLeft (170).withSizeKeepingCentre (170, 34));
         row2.removeFromLeft (16);
 
         const auto selectorWidth = backgroundModeSelector != nullptr ? backgroundModeSelector->getPreferredWidth() : 280;
@@ -650,11 +609,14 @@ void MainComponent::timerCallback()
                        juce::dontSendNotification);
 
     const auto playing = audio.isPlaying();
+
+    if (wasPlaying && ! playing && length > 0.0 && audio.hasStreamFinished())
+    {
+        handleTrackEnded();
+        return;   // 下一轮定时器刷新进度与播放按钮
+    }
+
     playButton.setGlyph (playing ? IconGlyph::pause : IconGlyph::play);
-
-    if (wasPlaying && ! playing && length > 0.0 && position >= length - 0.25)
-        setStatus ("播放结束");
-
     wasPlaying = playing;
 
     // BPM 估算
@@ -682,6 +644,8 @@ void MainComponent::loadTrack (const juce::File& file, bool playAfterLoad)
 
     if (! audio.loadFile (file, error))
     {
+        wasPlaying = false;
+        playButton.setGlyph (IconGlyph::play);
         setStatus (error);
         return;
     }
@@ -763,6 +727,165 @@ void MainComponent::applySeek()
     analyzer.reset();
 }
 
+void MainComponent::cyclePlaybackMode()
+{
+    using PlaybackMode = PlaylistStore::PlaybackMode;
+    const auto next = static_cast<PlaybackMode> ((static_cast<int> (playlistPanel.getPlaybackMode()) + 1) % 4);
+    playlistPanel.setPlaybackMode (next);
+    syncPlaybackModeUi();
+
+    switch (next)
+    {
+        case PlaybackMode::repeatOne:
+            setStatus ("播放模式：单曲循环（播完当前曲目后重新播放）。");
+            break;
+
+        case PlaybackMode::repeatAll:
+            setStatus ("播放模式：列表循环（播完最后一首后回到第一首）。");
+            break;
+
+        case PlaybackMode::shuffle:
+            setStatus ("播放模式：列表随机（播放结束后随机选择下一首）。");
+            break;
+
+        case PlaybackMode::sequential:
+        default:
+            setStatus ("播放模式：列表顺序播放（播完最后一首后停止）。");
+            break;
+    }
+}
+
+void MainComponent::syncPlaybackModeUi()
+{
+    using PlaybackMode = PlaylistStore::PlaybackMode;
+    const auto mode = playlistPanel.getPlaybackMode();
+
+    IconGlyph glyph = IconGlyph::sequential;
+    juce::String tooltip;
+
+    switch (mode)
+    {
+        case PlaybackMode::repeatOne:
+            glyph = IconGlyph::repeatOne;
+            tooltip = "播放模式：单曲循环（点击切换为列表循环）";
+            break;
+
+        case PlaybackMode::repeatAll:
+            glyph = IconGlyph::repeat;
+            tooltip = "播放模式：列表循环（点击切换为列表随机）";
+            break;
+
+        case PlaybackMode::shuffle:
+            glyph = IconGlyph::shuffle;
+            tooltip = "播放模式：列表随机（点击切换为列表顺序）";
+            break;
+
+        case PlaybackMode::sequential:
+        default:
+            glyph = IconGlyph::sequential;
+            tooltip = "播放模式：列表顺序播放，播完停止（点击切换为单曲循环）";
+            break;
+    }
+
+    playbackModeButton.setGlyph (glyph);
+    playbackModeButton.setToggleState (mode != PlaybackMode::sequential, juce::dontSendNotification);
+    playbackModeButton.setTooltip (tooltip);
+}
+
+void MainComponent::handleTrackEnded()
+{
+    using PlaybackMode = PlaylistStore::PlaybackMode;
+    const auto mode = playlistPanel.getPlaybackMode();
+
+    if (mode == PlaybackMode::repeatOne)
+    {
+        audio.setPosition (0.0);
+        analyzer.reset();
+        audio.play();
+        wasPlaying = audio.isPlaying();
+        playButton.setGlyph (IconGlyph::pause);
+        setStatus ("单曲循环：" + audio.getTrackTitle());
+        return;
+    }
+
+    const auto count = playlistPanel.getNumFiles();
+
+    if (count <= 0)
+    {
+        wasPlaying = false;
+        setStatus ("播放结束");
+        return;
+    }
+
+    const auto currentIndex = playlistPanel.getCurrentIndex();
+    int nextIndex = -1;
+
+    if (mode == PlaybackMode::shuffle)
+    {
+        if (count == 1)
+        {
+            nextIndex = 0;
+        }
+        else
+        {
+            nextIndex = juce::Random::getSystemRandom().nextInt (count);
+
+            if (nextIndex == currentIndex)
+                nextIndex = (nextIndex + 1) % count;
+        }
+    }
+    else
+    {
+        nextIndex = currentIndex + 1;
+
+        if (nextIndex >= count)
+        {
+            if (mode != PlaybackMode::repeatAll)
+            {
+                wasPlaying = false;
+                setStatus ("播放结束");
+                return;
+            }
+
+            nextIndex = 0;
+        }
+    }
+
+    wasPlaying = false;
+    playlistPanel.playIndex (nextIndex);   // 触发 onFileChosen -> loadAndPlay
+}
+
+void MainComponent::playNextTrack()
+{
+    const auto count = playlistPanel.getNumFiles();
+
+    if (count <= 0)
+    {
+        setStatus ("播放列表为空，请先添加音乐。");
+        return;
+    }
+
+    const auto mode = playlistPanel.getPlaybackMode();
+    const auto currentIndex = playlistPanel.getCurrentIndex();
+    int nextIndex = 0;
+
+    if (mode == PlaylistStore::PlaybackMode::shuffle && count > 1)
+    {
+        nextIndex = juce::Random::getSystemRandom().nextInt (count);
+
+        if (nextIndex == currentIndex)
+            nextIndex = (nextIndex + 1) % count;
+    }
+    else if (currentIndex >= 0)
+    {
+        // 单曲循环 / 列表循环 / 列表顺序下手动切歌都前进到下一首，最后一首后回到第一首
+        nextIndex = (currentIndex + 1) % count;
+    }
+
+    wasPlaying = false;
+    playlistPanel.playIndex (nextIndex);   // 触发 onFileChosen -> loadAndPlay
+}
+
 void MainComponent::updateTransportDisplay()
 {
     if (! audio.hasFile())
@@ -792,6 +915,7 @@ void MainComponent::openAppearanceDialog()
         safeThis->canvas.refreshBackground();
         safeThis->canvas.repaint();
         safeThis->syncBackgroundModeUi();
+        safeThis->layerPanel.refreshThemeDisplay();
         safeThis->repaint();
     });
 
@@ -842,86 +966,56 @@ void MainComponent::setStatus (const juce::String& message)
     statusLabel.setText (message, juce::dontSendNotification);
 }
 
-void MainComponent::openPresetSaveDialog()
+void MainComponent::openPresetGallery()
 {
-    juce::AlertWindow nameWindow ("保存预设", "把当前外观保存为命名预设：", juce::AlertWindow::NoIcon);
-    nameWindow.addTextEditor ("name", "我的预设");
-    nameWindow.addButton ("保存", 1, juce::KeyPress (juce::KeyPress::returnKey));
-    nameWindow.addButton ("取消", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-
-    if (nameWindow.runModalLoop() != 1)
-        return;
-
-    const auto name = nameWindow.getTextEditorContents ("name").trim();
-
-    if (name.isEmpty())
-    {
-        setStatus ("预设名为空，已取消。");
-        return;
-    }
-
-    if (presetStore.savePreset (name, theme, renderer))
-    {
-        refreshPresetList();
-
-        for (int i = 0; i < presetComboBox.getNumItems(); ++i)
+    auto safeThis = juce::Component::SafePointer<MainComponent> (this);
+    auto content = createPresetGallery (
+        presetStore, theme, renderer,
+        [safeThis] (const juce::String& message)
         {
-            if (presetComboBox.getItemText (i) == name)
-            {
-                presetComboBox.setSelectedItemIndex (i, juce::dontSendNotification);
-                break;
-            }
-        }
+            if (safeThis == nullptr)
+                return;
 
-        setStatus ("已保存预设：" + name);
+            safeThis->rebuildRendererFromPreset();
+            safeThis->setStatus (message);
+        },
+        [safeThis] (const juce::String& message)
+        {
+            if (safeThis != nullptr)
+                safeThis->setStatus (message);
+        });
+
+    if (content == nullptr)
+        return;
+
+    constexpr int maxVisibleHeight = 680;
+    const int galleryWidth = content->getWidth();
+    const int galleryHeight = content->getHeight();
+
+    juce::DialogWindow::LaunchOptions options;
+    options.dialogTitle = "风格与预设";
+    options.componentToCentreAround = this;
+    options.dialogBackgroundColour = juce::Colour (0xff070b13);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+
+    if (galleryHeight > maxVisibleHeight)
+    {
+        auto* viewport = new juce::Viewport();
+        viewport->setScrollBarsShown (true, false);
+        viewport->setScrollBarThickness (8);
+        viewport->setWantsKeyboardFocus (false);
+        viewport->setViewedComponent (content.release(), true);
+        viewport->setSize (galleryWidth, maxVisibleHeight);
+        options.content.setOwned (viewport);
     }
     else
     {
-        setStatus ("保存预设失败：" + name);
+        options.content.setOwned (content.release());
     }
-}
 
-void MainComponent::openPresetLoadDialog()
-{
-    // 当前 UI 已由 presetComboBox + "加载" 按钮承担；此入口保留供后续扩展
-    applyPreset (presetComboBox.getText());
-}
-
-void MainComponent::refreshPresetList()
-{
-    const auto current = presetComboBox.getText();
-    presetComboBox.clear (juce::dontSendNotification);
-
-    for (const auto& name : presetStore.listPresets())
-        presetComboBox.addItem (name, presetComboBox.getNumItems() + 1);
-
-    if (current.isNotEmpty())
-    {
-        for (int i = 0; i < presetComboBox.getNumItems(); ++i)
-        {
-            if (presetComboBox.getItemText (i) == current)
-            {
-                presetComboBox.setSelectedItemIndex (i, juce::dontSendNotification);
-                break;
-            }
-        }
-    }
-}
-
-void MainComponent::applyPreset (const juce::String& name)
-{
-    if (name.isEmpty())
-        return;
-
-    if (presetStore.loadPreset (name, theme, renderer))
-    {
-        rebuildRendererFromPreset();
-        setStatus ("已加载预设：" + name);
-    }
-    else
-    {
-        setStatus ("加载预设失败：" + name);
-    }
+    options.launchAsync();
 }
 
 void MainComponent::rebuildRendererFromPreset()

@@ -8,6 +8,8 @@ namespace ms
 namespace
 {
 
+juce::File storageDirOverride;
+
 juce::var colourToJson (juce::Colour c)
 {
     return (juce::int64) c.getARGB();
@@ -33,6 +35,7 @@ juce::var themeToJson (const Theme& theme)
     obj->setProperty ("backgroundImage",  theme.backgroundImage.getFullPathName());
     obj->setProperty ("backgroundVideoOpacity", theme.backgroundVideoOpacity);
     obj->setProperty ("backgroundVideo",  theme.backgroundVideo.getFullPathName());
+    obj->setProperty ("backgroundVideoAudio", theme.backgroundVideoAudio);
     obj->setProperty ("bloomAmount",       theme.bloomAmount);
     obj->setProperty ("vignetteStrength",  theme.vignetteStrength);
     obj->setProperty ("pulseStrength",     theme.pulseStrength);
@@ -59,6 +62,8 @@ void themeFromJson (const juce::var& state, Theme& theme)
         theme.backgroundImageOpacity = (float) state["backgroundImageOpacity"];
     if (state.hasProperty ("backgroundVideoOpacity"))
         theme.backgroundVideoOpacity = (float) state["backgroundVideoOpacity"];
+    if (state.hasProperty ("backgroundVideoAudio"))
+        theme.backgroundVideoAudio = (bool) state["backgroundVideoAudio"];
     if (state.hasProperty ("bloomAmount"))
         theme.bloomAmount = (float) state["bloomAmount"];
     if (state.hasProperty ("vignetteStrength"))
@@ -142,7 +147,22 @@ void layersFromJson (const juce::var& state, VisualizerRenderer& renderer)
         if (item.hasProperty ("visible"))
             layer->setVisible ((bool) item["visible"]);
 
+        const bool defaultFollowTheme = layer->isFollowingThemeColour();
+        const auto defaultColour = layer->getColour();
+        const auto defaultColour2 = layer->getColour2();
+        const bool hasFollowFlag = item.hasProperty ("followThemeColour");
+        const bool hasColourFields = item.hasProperty ("colour") || item.hasProperty ("colour2");
+
         EffectPresetStore::applySettingsFromJson (item, *layer);
+
+        if (! hasFollowFlag && hasColourFields)
+        {
+            // 兼容旧版预设 / 会话：没有跟随主题标记时，只有仍是默认配色的图层才继续跟随主题，
+            // 已单独调过颜色的图层按自定义颜色还原。
+            layer->setFollowThemeColour (defaultFollowTheme
+                                         && layer->getColour() == defaultColour
+                                         && layer->getColour2() == defaultColour2);
+        }
 
         renderer.addLayer (std::move (layer));
     }
@@ -154,11 +174,25 @@ PresetStore::PresetStore() = default;
 
 juce::File PresetStore::getPresetsDirectory()
 {
+    if (storageDirOverride != juce::File())
+    {
+        storageDirOverride.createDirectory();
+        return storageDirOverride;
+    }
+
     auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                  .getChildFile ("MusicShow")
                  .getChildFile ("presets");
     dir.createDirectory();
     return dir;
+}
+
+void PresetStore::setStorageDirectoryOverride (const juce::File& directory)
+{
+    storageDirOverride = directory;
+
+    if (storageDirOverride != juce::File())
+        storageDirOverride.createDirectory();
 }
 
 juce::File PresetStore::getLastSessionFile()
@@ -244,6 +278,32 @@ juce::StringArray PresetStore::listPresets() const
 
     names.sort (true);
     return names;
+}
+
+bool PresetStore::loadPresetPreview (const juce::String& name, Theme& previewTheme, int& layerCount) const
+{
+    auto file = fileForPreset (name);
+
+    if (! file.existsAsFile())
+        return false;
+
+    auto parsed = juce::JSON::parse (file.loadFileAsString());
+
+    if (! parsed.isObject())
+        return false;
+
+    Theme preview;
+
+    if (parsed.hasProperty ("theme"))
+        themeFromJson (parsed["theme"], preview);
+
+    previewTheme = preview;
+    layerCount = 0;
+
+    if (auto* arr = parsed["layers"].getArray())
+        layerCount = arr->size();
+
+    return true;
 }
 
 bool PresetStore::saveLastSession (const Theme& theme, const VisualizerRenderer& renderer)

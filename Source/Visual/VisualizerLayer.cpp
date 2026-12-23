@@ -24,6 +24,7 @@ void VisualizerLayer::initialiseDefaults()
     // 次色默认取主色的互补色，方便用户启用渐变时即有对比效果
     colour2 = juce::Colour (0xffff7043);
     gradientEnabled = false;
+    followThemeColour = true;
 }
 
 void VisualizerLayer::copySettingsFrom (const VisualizerLayer& other)
@@ -32,6 +33,7 @@ void VisualizerLayer::copySettingsFrom (const VisualizerLayer& other)
     colour = other.colour;
     colour2 = other.colour2;
     gradientEnabled = other.gradientEnabled;
+    followThemeColour = other.followThemeColour;
     opacity = other.opacity;
     blendMode = other.blendMode;
     visible = other.visible;

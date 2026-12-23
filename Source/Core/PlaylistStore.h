@@ -14,11 +14,21 @@ namespace ms
 class PlaylistStore
 {
 public:
+    /** 播放模式（枚举顺序即播放模式按钮的点击切换顺序）。 */
+    enum class PlaybackMode
+    {
+        repeatOne,    // 单曲循环
+        repeatAll,    // 列表循环
+        shuffle,      // 列表随机
+        sequential    // 列表顺序（播完停止）
+    };
+
     struct State
     {
         juce::StringArray files;      // 播放列表中的音频文件（完整路径，按列表顺序）
         juce::String currentFile;     // 上次选中的曲目路径（可能为空）
         juce::String lastAddedPath;   // 上次添加的文件或文件夹路径（用于下次打开对话框时定位）
+        PlaybackMode playbackMode = PlaybackMode::sequential;
     };
 
     /** 默认存储文件（AppData/MusicShow/playlist.json）。 */

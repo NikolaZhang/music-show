@@ -1,5 +1,7 @@
 #include "VideoBackground.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -216,6 +218,229 @@ public:
 } // namespace
 
 //==============================================================================
+class VideoAudioPlayer::ReaderThread final : public juce::Thread
+{
+public:
+    static constexpr double sourceSampleRate = 48000.0;
+    static constexpr int numChannels = 2;
+    static constexpr int chunkFrames = 2048;
+    static constexpr int ringCapacityFrames = 1 << 17;   // 131072 帧 ≈ 2.7 秒
+    static constexpr int prebufferFrames = 4800;         // 100ms 预缓冲
+    static constexpr uint64_t ringMask = (uint64_t) ringCapacityFrames - 1;
+
+    ReaderThread (juce::File sourceFile, juce::String ffmpeg)
+        : juce::Thread ("Video Background Audio Reader"),
+          videoFile (std::move (sourceFile)),
+          ffmpegPath (std::move (ffmpeg)),
+          ring ((size_t) ringCapacityFrames * numChannels, 0.0f)
+    {
+    }
+
+    ~ReaderThread() override
+    {
+        shutdown();
+    }
+
+    bool startReader (juce::String& errorMessage)
+    {
+        juce::StringArray arguments;
+        arguments.add (ffmpegPath);
+        arguments.add ("-hide_banner");
+        arguments.add ("-loglevel");
+        arguments.add ("error");
+        arguments.add ("-nostdin");
+        arguments.add ("-re");              // 按原始速率实时输出
+        arguments.add ("-stream_loop");
+        arguments.add ("-1");               // 循环播放
+        arguments.add ("-i");
+        arguments.add (videoFile.getFullPathName());
+        arguments.add ("-vn");
+        arguments.add ("-sn");
+        arguments.add ("-f");
+        arguments.add ("f32le");
+        arguments.add ("-ac");
+        arguments.add ("2");
+        arguments.add ("-ar");
+        arguments.add ("48000");
+        arguments.add ("pipe:1");
+
+        if (! process.start (arguments, errorMessage))
+            return false;
+
+        startThread (juce::Thread::Priority::high);
+        return true;
+    }
+
+    void shutdown()
+    {
+        signalThreadShouldExit();
+        process.terminateProcess();   // 结束 ffmpeg，让阻塞中的读管道操作立即返回
+        stopThread (3000);
+        process.close();
+    }
+
+    bool isReaderRunning() const
+    {
+        return isThreadRunning() && ! threadShouldExit();
+    }
+
+    void run() override
+    {
+        std::vector<float> chunk ((size_t) chunkFrames * numChannels);
+        const auto chunkBytes = chunk.size() * sizeof (float);
+
+        while (! threadShouldExit())
+        {
+            if (! process.readExact (chunk.data(), chunkBytes))
+                break;
+
+            const auto written = writeFrame.load (std::memory_order_relaxed);
+            const auto consumed = readFrame.load (std::memory_order_acquire);
+            const auto used = written - consumed;
+            const auto space = used >= (uint64_t) ringCapacityFrames
+                                 ? (uint64_t) 0
+                                 : (uint64_t) ringCapacityFrames - used;
+            const auto framesToWrite = (int) juce::jmin<uint64_t> ((uint64_t) chunkFrames, space);
+
+            if (framesToWrite <= 0)
+                continue;
+
+            const auto startIndex = (size_t) (written & ringMask);
+            const auto firstPart = juce::jmin (framesToWrite, ringCapacityFrames - (int) startIndex);
+
+            std::memcpy (ring.data() + startIndex * numChannels,
+                         chunk.data(),
+                         (size_t) firstPart * numChannels * sizeof (float));
+
+            if (framesToWrite > firstPart)
+                std::memcpy (ring.data(),
+                             chunk.data() + (size_t) firstPart * numChannels,
+                             (size_t) (framesToWrite - firstPart) * numChannels * sizeof (float));
+
+            writeFrame.store (written + (uint64_t) framesToWrite, std::memory_order_release);
+        }
+    }
+
+    /** 音频线程调用：从环形缓冲区取出采样并叠加到输出缓冲。 */
+    void addToBuffer (juce::AudioBuffer<float>& buffer, int startSample, int numSamples, double sampleRate)
+    {
+        if (numSamples <= 0 || buffer.getNumChannels() <= 0 || sampleRate <= 0.0)
+            return;
+
+        const auto written = writeFrame.load (std::memory_order_acquire);
+
+        if (! started)
+        {
+            if (written < readFrame.load (std::memory_order_relaxed) + (uint64_t) prebufferFrames)
+                return;
+
+            started = true;
+        }
+
+        const auto step = sourceSampleRate / sampleRate;
+        auto* outL = buffer.getWritePointer (0, startSample);
+        auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1, startSample) : nullptr;
+        int rendered = 0;
+
+        for (; rendered < numSamples; ++rendered)
+        {
+            const auto index = (uint64_t) consumerPos;
+            const auto frac = (float) (consumerPos - (double) index);
+
+            // 线性插值需要下一帧，数据不足时留待下次回调继续输出
+            if (index + 1 >= written)
+                break;
+
+            const auto i0 = (size_t) (index & ringMask) * numChannels;
+            const auto i1 = (size_t) ((index + 1) & ringMask) * numChannels;
+            const float left  = ring[i0]     + (ring[i1]     - ring[i0])     * frac;
+            const float right = ring[i0 + 1] + (ring[i1 + 1] - ring[i0 + 1]) * frac;
+
+            if (outR != nullptr)
+            {
+                outL[rendered] += left;
+                outR[rendered] += right;
+            }
+            else
+            {
+                outL[rendered] += (left + right) * 0.5f;
+            }
+
+            consumerPos += step;
+        }
+
+        // 记录已消费位置，供解码线程回收环形缓冲区空间
+        readFrame.store ((uint64_t) consumerPos, std::memory_order_release);
+
+        if (rendered < numSamples)
+            started = false;   // 欠载后等重新攒够预缓冲再继续，避免断断续续的杂音
+    }
+
+private:
+    juce::File videoFile;
+    juce::String ffmpegPath;
+    PipeProcess process;
+
+    std::vector<float> ring;
+    std::atomic<uint64_t> writeFrame { 0 };
+    std::atomic<uint64_t> readFrame { 0 };
+
+    // 仅音频线程访问
+    double consumerPos = 0.0;
+    bool started = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReaderThread)
+};
+
+//==============================================================================
+VideoAudioPlayer::VideoAudioPlayer() = default;
+VideoAudioPlayer::~VideoAudioPlayer()
+{
+    stop();
+}
+
+bool VideoAudioPlayer::start (const juce::File& videoFile, const juce::String& ffmpegPath,
+                              juce::String& errorMessage)
+{
+    stop();
+
+    if (! videoFile.existsAsFile())
+    {
+        errorMessage = "背景视频文件不存在：" + videoFile.getFullPathName();
+        return false;
+    }
+
+    auto thread = std::make_unique<ReaderThread> (videoFile, ffmpegPath);
+
+    if (! thread->startReader (errorMessage))
+        return false;
+
+    reader = std::move (thread);
+    return true;
+}
+
+void VideoAudioPlayer::stop()
+{
+    if (reader != nullptr)
+    {
+        reader->shutdown();
+        reader.reset();
+    }
+}
+
+bool VideoAudioPlayer::isRunning() const
+{
+    return reader != nullptr && reader->isReaderRunning();
+}
+
+void VideoAudioPlayer::addToBuffer (juce::AudioBuffer<float>& buffer, int startSample,
+                                    int numSamples, double sampleRate)
+{
+    if (reader != nullptr)
+        reader->addToBuffer (buffer, startSample, numSamples, sampleRate);
+}
+
+//==============================================================================
 class VideoBackgroundPlayer::ReaderThread final : public juce::Thread
 {
 public:
@@ -340,7 +565,8 @@ VideoBackgroundPlayer::~VideoBackgroundPlayer()
 }
 
 bool VideoBackgroundPlayer::start (const juce::File& videoFile, const juce::String& ffmpegPath,
-                                   int frameWidth, int frameHeight, juce::String& errorMessage)
+                                   int frameWidth, int frameHeight, juce::String& errorMessage,
+                                   bool playAudio)
 {
     stop();
 
@@ -358,16 +584,38 @@ bool VideoBackgroundPlayer::start (const juce::File& videoFile, const juce::Stri
         return false;
 
     reader = std::move (thread);
+
+    if (playAudio)
+    {
+        auto audio = std::make_unique<VideoAudioPlayer>();
+        juce::String audioError;
+
+        // 音轨启动失败（例如 ffmpeg 无法输出音频）不影响画面，只是静音
+        if (audio->start (videoFile, ffmpegPath, audioError))
+            audioPlayer = std::move (audio);
+    }
+
     return true;
 }
 
 void VideoBackgroundPlayer::stop()
 {
+    if (audioPlayer != nullptr)
+    {
+        audioPlayer->stop();
+        audioPlayer.reset();
+    }
+
     if (reader != nullptr)
     {
         reader->shutdown();
         reader.reset();
     }
+}
+
+AudioEngine::AuxiliarySource* VideoBackgroundPlayer::getAudioSource() const noexcept
+{
+    return audioPlayer.get();
 }
 
 bool VideoBackgroundPlayer::isRunning() const

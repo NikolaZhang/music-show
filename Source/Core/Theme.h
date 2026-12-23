@@ -27,6 +27,7 @@ struct Theme
     juce::File backgroundImage;
     float backgroundVideoOpacity = 0.35f;   // 视频背景明暗：0 为原始亮度，越大越暗
     juce::File backgroundVideo;
+    bool backgroundVideoAudio = false;      // 是否播放背景视频自带的声音（与音乐混合输出）
 
     // ============= 后期 / 氛围 =============
     float bloomAmount     = 0.45f;   // 0 ~ 1  Bloom 辉光强度

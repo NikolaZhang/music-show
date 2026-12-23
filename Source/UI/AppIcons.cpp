@@ -376,6 +376,81 @@ juce::Path createIconPath (IconGlyph glyph, juce::Rectangle<float> area)
             path.addPath (folder);
             break;
         }
+
+        case IconGlyph::repeat:
+        case IconGlyph::repeatOne:
+        {
+            // 上环：左侧竖线向上，圆角转入顶部横线，右端箭头指向右
+            juce::Path upper;
+            upper.startNewSubPath (X (4.8f), Y (14.6f));
+            upper.lineTo (X (4.8f), Y (10.6f));
+            upper.cubicTo (X (4.8f), Y (9.0f), X (6.0f), Y (7.8f), X (7.6f), Y (7.8f));
+            upper.lineTo (X (15.8f), Y (7.8f));
+            strokeAsFilled (path, upper, 2.2f, scale);
+            path.addTriangle (X (19.6f), Y (7.8f), X (15.8f), Y (5.2f), X (15.8f), Y (10.4f));
+
+            // 下环：右侧竖线向下，圆角转入底部横线，左端箭头指向左
+            juce::Path lower;
+            lower.startNewSubPath (X (19.2f), Y (9.4f));
+            lower.lineTo (X (19.2f), Y (13.4f));
+            lower.cubicTo (X (19.2f), Y (15.0f), X (18.0f), Y (16.2f), X (16.4f), Y (16.2f));
+            lower.lineTo (X (8.2f), Y (16.2f));
+            strokeAsFilled (path, lower, 2.2f, scale);
+            path.addTriangle (X (4.4f), Y (16.2f), X (8.2f), Y (13.6f), X (8.2f), Y (18.8f));
+
+            if (glyph == IconGlyph::repeatOne)
+            {
+                // 环中央的数字 "1"
+                path.addRoundedRectangle (X (11.35f), Y (9.9f), S (1.8f), S (4.2f), S (0.9f));
+
+                juce::Path flag;
+                flag.startNewSubPath (X (11.4f), Y (11.3f));
+                flag.lineTo (X (9.9f), Y (12.4f));
+                strokeAsFilled (path, flag, 1.5f, scale);
+            }
+            break;
+        }
+
+        case IconGlyph::shuffle:
+        {
+            // 两条交叉路径：左下→右上、左上→右下，末端带箭头
+            juce::Path up;
+            up.startNewSubPath (X (4.2f), Y (16.4f));
+            up.lineTo (X (7.0f), Y (16.4f));
+            up.cubicTo (X (10.6f), Y (16.4f), X (13.4f), Y (7.6f), X (16.8f), Y (7.6f));
+            strokeAsFilled (path, up, 2.2f, scale);
+            path.addTriangle (X (20.4f), Y (7.6f), X (16.8f), Y (5.1f), X (16.8f), Y (10.1f));
+
+            juce::Path down;
+            down.startNewSubPath (X (4.2f), Y (7.6f));
+            down.lineTo (X (7.0f), Y (7.6f));
+            down.cubicTo (X (10.6f), Y (7.6f), X (13.4f), Y (16.4f), X (16.8f), Y (16.4f));
+            strokeAsFilled (path, down, 2.2f, scale);
+            path.addTriangle (X (20.4f), Y (16.4f), X (16.8f), Y (13.9f), X (16.8f), Y (18.9f));
+            break;
+        }
+
+        case IconGlyph::sequential:
+        {
+            // 三行列表 + 右侧前进箭头，示意按列表顺序播放
+            for (const float y : { 7.2f, 12.0f, 16.8f })
+                path.addRoundedRectangle (X (4.2f), Y (y - 1.1f), S (8.8f), S (2.2f), S (1.1f));
+
+            juce::Path shaft;
+            shaft.startNewSubPath (X (14.6f), Y (12.0f));
+            shaft.lineTo (X (18.2f), Y (12.0f));
+            strokeAsFilled (path, shaft, 2.4f, scale);
+            path.addTriangle (X (20.4f), Y (12.0f), X (17.0f), Y (9.4f), X (17.0f), Y (14.6f));
+            break;
+        }
+
+        case IconGlyph::next:
+        {
+            // 下一曲：右向三角 + 右侧竖条
+            path.addTriangle (X (4.8f), Y (5.4f), X (4.8f), Y (18.6f), X (15.4f), Y (12.0f));
+            path.addRoundedRectangle (X (17.0f), Y (5.6f), S (2.8f), S (12.8f), S (1.4f));
+            break;
+        }
     }
 
     return path;

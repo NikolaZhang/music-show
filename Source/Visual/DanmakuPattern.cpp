@@ -167,6 +167,13 @@ std::vector<DanmakuParameterGroup> buildSchema()
         g.subtitle = "弹体的飞行速度、弯曲、扩散与爆发节奏";
         g.params.push_back (rangeParam ("speed", "飞行速度",
             "弹体飞行速度（画面高度 / 秒，随机区间）", 0.04f, 1.2f, 0.26f, 0.36f));
+        g.params.push_back (choiceParam ("motion", "轨迹形态",
+            "弹体的运动轨迹：标准 = 直线 / 弯曲；波浪 = 沿飞行方向左右摆动前进；环绕 = 绕发射点螺旋外扩；反弹 = 碰到画面边缘反弹；回旋 = 飞出后减速折返发射点",
+            { "标准", "波浪", "环绕", "反弹", "回旋" }, DanmakuMotion::standard));
+        g.params.push_back (numberParam ("waveAmp", "轨迹幅度",
+            "波浪轨迹的横向摆动幅度（相对画面高度）；仅「波浪」使用", 0.0f, 0.15f, 0.035f, 0.005f));
+        g.params.push_back (numberParam ("waveFreq", "轨迹频率",
+            "波浪 = 每秒摆动次数；环绕 = 每秒旋转圈数；其余轨迹不使用", 0.1f, 3.0f, 0.75f, 0.05f, "Hz"));
         g.params.push_back (numberParam ("accel", "加速度",
             "沿飞行方向的加速度：正值加速、负值减速直至悬停", -1.0f, 1.0f, 0.0f));
         g.params.push_back (numberParam ("bend", "弯曲旋转",
@@ -403,6 +410,9 @@ juce::String DanmakuPattern::describe() const
     text << "扩散角 " << juce::String (get ("spread"), 0) << "° · 每轮旋转 "
          << juce::String (get ("angleStep"), 0) << "° · 间隔 "
          << juce::String (interval.first, 2) << "~" << juce::String (interval.second, 2) << " s\n";
+    if (getChoice ("motion") > DanmakuMotion::standard)
+        text << "轨迹：" << choiceLabel ("motion") << " · ";
+
     text << "速度 " << juce::String (speed.first, 2) << "~" << juce::String (speed.second, 2)
          << " · 存活 " << juce::String (life.first, 1) << "~" << juce::String (life.second, 1)
          << " s · 弯曲 " << juce::String (get ("bend"), 0) << "°/s · 膨胀 "

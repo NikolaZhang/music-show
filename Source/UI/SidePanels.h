@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "../Visual/VisualizerRenderer.h"
+#include "../Core/PlaylistStore.h"
 #include "AppIcons.h"
 #include <functional>
 #include <memory>
@@ -31,6 +32,13 @@ public:
 
     juce::File getCurrentFile() const { return currentFile; }
     int getNumFiles() const { return (int) files.size(); }
+    int getCurrentIndex() const;
+
+    PlaylistStore::PlaybackMode getPlaybackMode() const { return playbackMode; }
+    void setPlaybackMode (PlaylistStore::PlaybackMode mode);
+
+    /** 选中并播放指定索引的曲目（触发 onFileChosen）。 */
+    void playIndex (int index);
 
     std::function<void (const juce::File&)> onFileChosen;
     std::function<void (const juce::String&)> onStatusMessage;
@@ -58,6 +66,7 @@ private:
     juce::File currentFile;
     juce::String lastAddedPath;
     int selectedIndex = -1;
+    PlaylistStore::PlaybackMode playbackMode = PlaylistStore::PlaybackMode::sequential;
 
     // 显示计数开关
     juce::ToggleButton showCountToggle;
@@ -72,7 +81,7 @@ class LayerSettingsComponent;
 class LayerPanel final : public juce::Component
 {
 public:
-    LayerPanel (VisualizerRenderer& rendererToUse, std::function<void()> onChangedCallback);
+    LayerPanel (VisualizerRenderer& rendererToUse, const Theme& themeToUse, std::function<void()> onChangedCallback);
     ~LayerPanel() override;
 
     void paint (juce::Graphics& g) override;
@@ -80,6 +89,9 @@ public:
 
     void refresh();
     void selectLayer (int index);
+
+    /** 主题主色 / 副色变化后刷新层设置中的色块显示（不重建参数控件）。 */
+    void refreshThemeDisplay();
 
 private:
     void addEffect();
@@ -94,6 +106,7 @@ private:
     VisualizerLayer* getSelectedLayer() const;
 
     VisualizerRenderer& renderer;
+    const Theme& theme;
     std::function<void()> onChanged;
     juce::ListBox list;
     juce::Rectangle<int> listBounds;
@@ -114,9 +127,24 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LayerPanel)
 };
 
-/** 「添加效果」画廊内容：上方为内置效果，下方为「新建弹幕」保存的自定义弹幕。
-    点击卡片切换图层状态，随后以建议的选中索引调用 onLayersChanged。 */
+/** 「添加效果」画廊内容（实现位于 EffectGallery.cpp）：
+    顶部为「全部 / 内置效果 / 自定义弹幕」页签，卡片带图标与说明；已保存的配置以胶囊按钮平铺在卡片下方，
+    弹幕卡片附带水平 / 垂直位置滑块。点击卡片切换图层状态，点击配置胶囊套用配置，
+    随后以建议的选中索引调用 onLayersChanged。 */
 std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& renderer,
                                                       std::function<void (int selectedIndex)> onLayersChanged);
+
+class PresetStore;
+
+/** 「风格与预设」画廊内容（实现位于 PresetGallery.cpp）：
+    把原「一键风格」与「预设风格」两个下拉框合并为卡片式弹窗。顶部页签「全部 / 一键风格 / 我的预设」，
+    「一键风格」卡片带配色预览；「我的预设」首张卡片用于把当前外观保存为新预设，已保存预设卡片可删除。
+    点击卡片立即应用并关闭弹窗，通过 onApplied 通知主界面刷新。 */
+std::unique_ptr<juce::Component> createPresetGallery (
+    PresetStore& presetStore,
+    Theme& theme,
+    VisualizerRenderer& renderer,
+    std::function<void (const juce::String& statusMessage)> onApplied,
+    std::function<void (const juce::String& statusMessage)> onStatusMessage = {});
 
 } // namespace ms

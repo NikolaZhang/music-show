@@ -33,9 +33,15 @@ public:
     /** 列出全部预设名。 */
     juce::StringArray listPresets() const;
 
+    /** 读取预设的主题配色、背景模式与图层数量，用于预设画廊预览（不重建图层）。 */
+    bool loadPresetPreview (const juce::String& name, Theme& previewTheme, int& layerCount) const;
+
     /** 保存/读取 last_session.json，启动时自动恢复。 */
     bool saveLastSession (const Theme& theme, const VisualizerRenderer& renderer);
     bool loadLastSession (Theme& theme, VisualizerRenderer& renderer);
+
+    /** 测试 / 自检用：覆盖预设存储目录；传空 File 恢复默认目录。 */
+    static void setStorageDirectoryOverride (const juce::File& directory);
 
 private:
     static juce::File fileForPreset (const juce::String& name);

@@ -202,6 +202,7 @@ juce::var EffectPresetStore::settingsToJson (const VisualizerLayer& layer)
     auto* obj = new juce::DynamicObject();
     obj->setProperty ("colour",   (juce::int64) layer.getColour().getARGB());
     obj->setProperty ("colour2",  (juce::int64) layer.getColour2().getARGB());
+    obj->setProperty ("followThemeColour", layer.isFollowingThemeColour());
     obj->setProperty ("gradient", layer.isGradientEnabled());
     obj->setProperty ("opacity",  layer.getOpacity());
     obj->setProperty ("blend",    (int) layer.getBlendMode());
@@ -231,6 +232,11 @@ void EffectPresetStore::applySettingsFromJson (const juce::var& settings, Visual
 
     if (settings.hasProperty ("colour2"))
         layer.setColour2 (juce::Colour ((juce::uint32) (juce::int64) settings["colour2"]));
+
+    if (settings.hasProperty ("followThemeColour"))
+        layer.setFollowThemeColour ((bool) settings["followThemeColour"]);
+    else if (settings.hasProperty ("colour") || settings.hasProperty ("colour2"))
+        layer.setFollowThemeColour (false); // 旧版配置保存的是显式自定义颜色
 
     if (settings.hasProperty ("gradient"))
         layer.setGradientEnabled ((bool) settings["gradient"]);

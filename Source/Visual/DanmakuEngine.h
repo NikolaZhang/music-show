@@ -27,7 +27,7 @@ class DanmakuEngine
 {
 public:
     static constexpr int poolCapacity = 1600;
-    static constexpr int trailCapacity = 8;
+    static constexpr int trailCapacity = 12;
 
     DanmakuEngine();
 
@@ -84,6 +84,13 @@ private:
         float expand = 0.0f;
         float flash = 0.0f;               // 刚发射时的爆闪 1 → 0
         float spinMul = 1.0f;             // 镜像孪生弹为 -1，反转自转方向
+        // 轨迹形态用状态（标准 / 波浪 / 环绕 / 反弹 / 回旋）
+        float originX = 0.0f, originY = 0.0f;    // 发射点（环绕中心 / 回旋起点）
+        float baseDirX = 1.0f, baseDirY = 0.0f;  // 初始发射方向单位向量（回旋往返轴）
+        float orbitRadius = 0.0f;                // 环绕轨迹当前半径
+        float orbitAngle = 0.0f;                 // 环绕轨迹当前极角
+        float waveOffset = 0.0f;                 // 波浪轨迹当前横向偏移（计算增量位移）
+        float trailTimer = 0.0f;                 // 拖尾采样计时（按时间间隔采样，与帧率无关）
         bool active = false;
         bool grazed = false;              // 是否已被自机擦弹计分
         std::array<juce::Point<float>, trailCapacity> trail {};

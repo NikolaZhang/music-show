@@ -43,7 +43,7 @@ private:
 };
 
 constexpr int modeCardHeight = 82;
-constexpr int backgroundPanelHeight = 126;
+constexpr int backgroundPanelHeight = 148;
 constexpr int colourCardHeight = 62;
 
 } // namespace
@@ -239,7 +239,7 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     titleLabel.setFont (uiFont (19.0f, true));
     titleLabel.setColour (juce::Label::textColourId, ui::textPrimary());
 
-    subtitleLabel.setText ("调整画布背景模式（含视频背景）、主题色彩与画面叠加信息，修改即时生效。", juce::dontSendNotification);
+    subtitleLabel.setText ("调整背景模式、主题色彩与 HUD；主题主色 / 副色会应用到跟随主题的效果层。", juce::dontSendNotification);
     subtitleLabel.setFont (uiFont (11.5f));
     subtitleLabel.setColour (juce::Label::textColourId, ui::textMuted());
 
@@ -267,6 +267,8 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
     bottomColourButton = std::make_unique<ThemeColourButton> ("底部颜色", theme.backgroundBottom);
     accentButton = std::make_unique<ThemeColourButton> ("主色", theme.accent);
     accent2Button = std::make_unique<ThemeColourButton> ("副色", theme.accent2);
+    accentButton->setTooltip ("主题主色：应用到所有开启「跟随主题色彩」的效果层（在层设置中可关闭或改用自定义颜色）");
+    accent2Button->setTooltip ("主题副色：跟随主题的效果层在双色渐变、辅助装饰中使用的第二颜色");
 
     topColourButton->onColourChanged = [this] (juce::Colour c) { theme.backgroundTop = c; notifyChanged(); };
     bottomColourButton->onColourChanged = [this] (juce::Colour c) { theme.backgroundBottom = c; notifyChanged(); };
@@ -307,6 +309,15 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
         notifyChanged();
     };
 
+    videoAudioToggle.setToggleState (theme.backgroundVideoAudio, juce::dontSendNotification);
+    videoAudioToggle.setColour (juce::ToggleButton::textColourId, ui::textPrimary());
+    videoAudioToggle.setTooltip ("开启后循环播放背景视频自带的声音（与音乐混合输出）；关闭则背景视频静音。仅影响实时预览，不改变导出的音频。");
+    videoAudioToggle.onClick = [this]
+    {
+        theme.backgroundVideoAudio = videoAudioToggle.getToggleState();
+        notifyChanged();
+    };
+
     hudToggle.setToggleState (theme.showHud, juce::dontSendNotification);
     hudToggle.setColour (juce::ToggleButton::textColourId, ui::textPrimary());
     hudToggle.setTooltip ("在画面四角叠加曲目名、时间与进度等信息");
@@ -341,6 +352,7 @@ AppearanceDialog::AppearanceDialog (Theme& themeToEdit, std::function<void()> on
                              static_cast<juce::Component*> (&clearBackgroundButton),
                              static_cast<juce::Component*> (&opacityLabel),
                              static_cast<juce::Component*> (&opacitySlider),
+                             static_cast<juce::Component*> (&videoAudioToggle),
                              static_cast<juce::Component*> (&coloursSectionLabel),
                              static_cast<juce::Component*> (accentButton.get()),
                              static_cast<juce::Component*> (accent2Button.get()),
@@ -442,7 +454,7 @@ void AppearanceDialog::resized()
 
     // 背景图 / 视频背景控件（两种模式共用同一布局）
     {
-        auto imageArea = backgroundPanelBounds.reduced (12, 18);
+        auto imageArea = backgroundPanelBounds.reduced (12, 16);
         auto imageRow = imageArea.removeFromTop (28);
 
         clearBackgroundButton.setBounds (imageRow.removeFromRight (30));
@@ -451,11 +463,14 @@ void AppearanceDialog::resized()
         imageRow.removeFromRight (8);
         imageFileLabel.setBounds (imageRow);
 
-        imageArea.removeFromTop (12);
+        imageArea.removeFromTop (10);
 
         auto opacityRow = imageArea.removeFromTop (30);
         opacityLabel.setBounds (opacityRow.removeFromLeft (82));
         opacitySlider.setBounds (opacityRow);
+
+        imageArea.removeFromTop (4);
+        videoAudioToggle.setBounds (imageArea.removeFromTop (26).withTrimmedLeft (76));
     }
 
     coloursSectionLabel.setBounds (area.removeFromTop (18));
@@ -508,6 +523,8 @@ void AppearanceDialog::updateModeUi()
     clearBackgroundButton.setVisible (showMediaControls);
     opacityLabel.setVisible (showMediaControls);
     opacitySlider.setVisible (showMediaControls);
+    videoAudioToggle.setVisible (isVideo);
+    videoAudioToggle.setToggleState (theme.backgroundVideoAudio, juce::dontSendNotification);
 
     if (isVideo)
     {

@@ -45,6 +45,7 @@ private:
     void stepFrame (double nowMs);
     void finishFrameLog (double nowMs);
     void loadBackgroundIfNeeded();
+    void stopVideoPlayer();
     void drainAudioFifo();
     void logFrameStats (double nowMs);
     void ensureCheckerImage (int width, int height);
@@ -91,6 +92,7 @@ private:
     std::unique_ptr<VideoBackgroundPlayer> videoPlayer;
     juce::Image videoBackgroundFrame;
     juce::File loadedVideoFile;
+    bool loadedVideoAudio = false;
     juce::String videoBackgroundError;
 
     juce::Rectangle<int> videoBounds;

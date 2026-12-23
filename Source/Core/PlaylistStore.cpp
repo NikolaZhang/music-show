@@ -42,6 +42,26 @@ bool PlaylistStore::load (State& state)
     state.lastAddedPath = parsed["lastAddedPath"].toString();
     state.currentFile = parsed["currentFile"].toString();
 
+    if (parsed.hasProperty ("playbackMode"))
+    {
+        state.playbackMode = static_cast<PlaybackMode> (juce::jlimit (0, 3, (int) parsed["playbackMode"]));
+    }
+    else
+    {
+        // 兼容旧版状态文件：repeatMode + shuffle
+        const int legacyRepeat = juce::jlimit (0, 2, (int) parsed["repeatMode"]);
+        const bool legacyShuffle = (bool) parsed["shuffle"];
+
+        if (legacyRepeat == 2)
+            state.playbackMode = PlaybackMode::repeatOne;
+        else if (legacyShuffle)
+            state.playbackMode = PlaybackMode::shuffle;
+        else if (legacyRepeat == 1)
+            state.playbackMode = PlaybackMode::repeatAll;
+        else
+            state.playbackMode = PlaybackMode::sequential;
+    }
+
     if (const auto& filesVar = parsed["files"]; filesVar.isArray())
     {
         for (const auto& item : *filesVar.getArray())
@@ -72,6 +92,7 @@ bool PlaylistStore::save (const State& state)
     root->setProperty ("files", files);
     root->setProperty ("currentFile", state.currentFile);
     root->setProperty ("lastAddedPath", state.lastAddedPath);
+    root->setProperty ("playbackMode", static_cast<int> (state.playbackMode));
     return file.replaceWithText (juce::JSON::toString (juce::var (root)));
 }
 

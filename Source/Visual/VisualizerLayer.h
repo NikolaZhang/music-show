@@ -73,23 +73,40 @@ public:
 
     static juce::String maxParamId (const juce::String& id) { return id + "#max"; }
 
-    juce::Colour getColour() const noexcept { return colour; }
+    // 渲染期间由 VisualizerRenderer 绑定当前主题：跟随主题时用主题主色 / 副色替代自定义颜色
+    void setActiveRenderTheme (const Theme* theme) noexcept { activeRenderTheme = theme; }
+
+    juce::Colour getColour() const noexcept { return resolveColour (false); }
     void setColour (juce::Colour newColour) { colour = newColour; }
 
     // 次色（双色渐变用）
-    juce::Colour getColour2() const noexcept { return colour2; }
+    juce::Colour getColour2() const noexcept { return resolveColour (true); }
     void setColour2 (juce::Colour newColour2) { colour2 = newColour2; }
 
     // 是否启用双色渐变
     bool isGradientEnabled() const noexcept { return gradientEnabled; }
     void setGradientEnabled (bool enabled) { gradientEnabled = enabled; }
 
-    // 根据位置（0~1）返回当前颜色：渐变开启时在 colour 与 colour2 之间插值
+    // 是否跟随主题色彩（默认开启；手动选取自定义颜色时关闭）
+    bool isFollowingThemeColour() const noexcept { return followThemeColour; }
+    void setFollowThemeColour (bool shouldFollow) noexcept { followThemeColour = shouldFollow; }
+
+    // 界面显示用：按主题解析出的实际生效颜色
+    juce::Colour getEffectiveColour (const Theme& theme, bool secondary = false) const noexcept
+    {
+        if (followThemeColour)
+            return secondary ? theme.accent2 : theme.accent;
+
+        return secondary ? colour2 : colour;
+    }
+
+    // 根据位置（0~1）返回当前颜色：渐变开启时在主色与次色之间插值
     juce::Colour colourAt (float position01) const
     {
         if (! gradientEnabled)
-            return colour;
-        return colour.interpolatedWith (colour2, juce::jlimit (0.0f, 1.0f, position01));
+            return getColour();
+
+        return getColour().interpolatedWith (getColour2(), juce::jlimit (0.0f, 1.0f, position01));
     }
 
     float getOpacity() const noexcept { return opacity; }
@@ -124,10 +141,20 @@ protected:
     }
 
 private:
+    juce::Colour resolveColour (bool secondary) const noexcept
+    {
+        if (followThemeColour && activeRenderTheme != nullptr)
+            return secondary ? activeRenderTheme->accent2 : activeRenderTheme->accent;
+
+        return secondary ? colour2 : colour;
+    }
+
     std::map<juce::String, float> parameters;
     juce::Colour colour { 0xff4dd0e1 };
     juce::Colour colour2 { 0xffff7043 }; // 次色默认取主色的互补色（橙红）
     bool gradientEnabled = false;       // 默认不启用渐变
+    bool followThemeColour = true;      // 默认跟随主题主色 / 副色
+    const Theme* activeRenderTheme = nullptr;
     float opacity = 1.0f;
     BlendMode blendMode = BlendMode::normal;
     bool visible = true;

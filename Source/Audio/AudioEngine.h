@@ -18,6 +18,17 @@ public:
         double maxGapMs = 0.0;
     };
 
+    /** 辅助音频源（例如视频背景音轨）：不参与播放控制，只把采样叠加到主音轨输出中。 */
+    class AuxiliarySource
+    {
+    public:
+        virtual ~AuxiliarySource() = default;
+
+        /** 在音频线程调用：把辅助音频以加法方式叠加写入 buffer（不能覆盖已有内容）。 */
+        virtual void addToBuffer (juce::AudioBuffer<float>& buffer, int startSample,
+                                  int numSamples, double sampleRate) = 0;
+    };
+
     AudioEngine();
     ~AudioEngine();
 
@@ -30,6 +41,7 @@ public:
 
     bool isPlaying() const;
     bool hasFile() const;
+    bool hasStreamFinished() const;
     double getPosition() const;
     double getLength() const;
     juce::String getTrackTitle() const { return trackTitle; }
@@ -38,6 +50,10 @@ public:
 
     void setPosition (double seconds);
     void setGain (float gain);
+
+    /** 注册或注销辅助音频源（可传 nullptr）。
+        返回后音频回调保证不再访问旧源，因此调用方可在返回后安全销毁它。 */
+    void setAuxiliarySource (AuxiliarySource* source);
 
     SampleFifo& getFifo() noexcept { return fifo; }
     const juce::String& getDeviceError() const noexcept { return deviceError; }
@@ -67,6 +83,10 @@ private:
     std::unique_ptr<juce::PositionableAudioSource> tapSource;
     SampleFifo fifo;
     CallbackMonitor callbackMonitor { *this };
+
+    juce::CriticalSection auxiliaryLock;
+    AuxiliarySource* auxiliarySource = nullptr;
+    double deviceSampleRate = 48000.0;
 
     juce::File currentFile;
     juce::String trackTitle;

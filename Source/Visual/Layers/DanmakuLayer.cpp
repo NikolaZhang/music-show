@@ -7,15 +7,22 @@ namespace ms
 namespace
 {
 
-/** 躲避玩法 / 弹幕游戏的层参数（显示在「层设置 → 显示参数」中，随预设 / 会话一起保存）。 */
-std::vector<LayerParameter> makeDodgeParameters()
+/** 弹幕图层的层参数（显示在「层设置 → 显示参数」中，随预设 / 会话一起保存）。
+    水平 / 垂直位置覆盖规则的发射源基准位置（默认跟随规则自身设置），
+    其余为躲避玩法 / 弹幕游戏参数。 */
+std::vector<LayerParameter> makeDanmakuParameters (const DanmakuPattern& pattern)
 {
+    const auto baseX = juce::jlimit (0.0f, 1.0f, pattern.get ("posX"));
+    const auto baseY = juce::jlimit (0.0f, 1.0f, pattern.get ("posY"));
+
     return {
-        { "dodge",     "弹幕游戏", 0.0f,  1.0f, 0.0f,  true,  {} },
+        { "posX",      "水平位置", 0.0f,  1.0f,  baseX, false, {} },
+        { "posY",      "垂直位置", 0.0f,  1.0f,  baseY, false, {} },
+        { "dodge",     "弹幕游戏", 0.0f,  1.0f,  0.0f,  true,  {} },
         { "moveSpeed", "自机速度", 0.20f, 1.20f, 0.62f, false, {} },
         { "hitbox",    "判定大小", 0.50f, 2.00f, 1.00f, false, {} },
-        { "lives",     "残机数",   1.0f,  9.0f, 3.0f,  false, {} },
-        { "bombs",     "灵符数",   0.0f,  9.0f, 2.0f,  false, {} }
+        { "lives",     "残机数",   1.0f,  9.0f,  3.0f,  false, {} },
+        { "bombs",     "灵符数",   0.0f,  9.0f,  2.0f,  false, {} }
     };
 }
 
@@ -35,7 +42,7 @@ juce::String DanmakuLayer::getTypeId() const
 
 std::vector<LayerParameter> DanmakuLayer::getParameters() const
 {
-    return makeDodgeParameters();
+    return makeDanmakuParameters (pattern);
 }
 
 void DanmakuLayer::initialiseDefaults()
@@ -44,6 +51,8 @@ void DanmakuLayer::initialiseDefaults()
     setColour (pattern.colour);
     setColour2 (pattern.colour2);
     setGradientEnabled (pattern.getBool ("gradient"));
+    // 弹幕图层默认使用规则自身的配色，显式跟随主题时可被主题主色 / 副色覆盖
+    setFollowThemeColour (false);
 }
 
 void DanmakuLayer::copySettingsFrom (const VisualizerLayer& other)
@@ -74,6 +83,20 @@ void DanmakuLayer::render (juce::Graphics& g, const VisualContext& context)
 
     if (context.frame != nullptr)
         silentFrame = *context.frame;
+
+    // 图层位置：覆盖规则中发射源的基准位置（缺少该参数时回退到规则自身位置）
+    const float posX = juce::jlimit (0.0f, 1.0f, param ("posX", pattern.get ("posX")));
+    const float posY = juce::jlimit (0.0f, 1.0f, param ("posY", pattern.get ("posY")));
+    const auto& enginePattern = engine.getPattern();
+
+    if (std::abs (enginePattern.get ("posX") - posX) > 1.0e-4f
+        || std::abs (enginePattern.get ("posY") - posY) > 1.0e-4f)
+    {
+        auto adjusted = pattern;
+        adjusted.set ("posX", posX);
+        adjusted.set ("posY", posY);
+        engine.setPattern (adjusted);
+    }
 
     engine.update (context.deltaSeconds, silentFrame, context.width, context.height);
 

@@ -265,7 +265,9 @@ void VisualizerRenderer::render (juce::Graphics& g,
 
             cg.saveState();
             cg.setOpacity (layer->getOpacity());
+            layer->setActiveRenderTheme (&theme);
             layer->render (cg, context);
+            layer->setActiveRenderTheme (nullptr);
             cg.restoreState();
         }
     }

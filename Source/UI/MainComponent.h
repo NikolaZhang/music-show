@@ -44,6 +44,10 @@ private:
     void stopPlayback();
     void applySeek();
     void updateTransportDisplay();
+    void cyclePlaybackMode();
+    void syncPlaybackModeUi();
+    void handleTrackEnded();
+    void playNextTrack();
     void openAppearanceDialog();
     void openExportDialog();
     void setStatus (const juce::String& message);
@@ -56,10 +60,7 @@ private:
     void setPresentationMode (bool shouldBePresented);
     void showFullscreenHint();
 
-    void openPresetSaveDialog();
-    void openPresetLoadDialog();
-    void refreshPresetList();
-    void applyPreset (const juce::String& name);
+    void openPresetGallery();
     void rebuildRendererFromPreset();
 
     static juce::String formatTime (double seconds);
@@ -79,7 +80,9 @@ private:
     juce::Label titleLabel;
     juce::Label subtitleLabel;
     IconButton playButton { "播放", IconGlyph::play, IconButton::Style::primary };
+    IconButton nextButton { "下一曲", IconGlyph::next };
     IconButton stopButton { "停止", IconGlyph::stop };
+    IconButton playbackModeButton { "播放模式", IconGlyph::sequential, IconButton::Style::ghost };
     juce::Slider positionSlider;
     juce::Label timeLabel;
     IconComponent volumeIcon { IconGlyph::speaker };
@@ -87,10 +90,7 @@ private:
     IconButton appearanceButton { "外观", IconGlyph::palette, IconButton::Style::ghost };
     IconButton exportButton { "导出视频", IconGlyph::video, IconButton::Style::primary };
     IconButton fullscreenButton { "全屏", IconGlyph::expand, IconButton::Style::ghost };
-    IconButton presetSaveButton { "保存预设", IconGlyph::save, IconButton::Style::ghost };
-    juce::ComboBox presetComboBox;
-    IconButton presetLoadButton { "加载预设", IconGlyph::load, IconButton::Style::ghost };
-    juce::ComboBox styleComboBox;
+    IconButton presetGalleryButton { "风格与预设", IconGlyph::sparkle, IconButton::Style::standard };
     juce::Label bpmLabel;
     juce::Label statusLabel;
 

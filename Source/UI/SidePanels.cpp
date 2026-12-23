@@ -266,6 +266,7 @@ void PlaylistPanel::saveState()
 
     state.currentFile = currentFile.getFullPathName();
     state.lastAddedPath = lastAddedPath;
+    state.playbackMode = playbackMode;
     PlaylistStore::save (state);
 }
 
@@ -277,6 +278,7 @@ juce::File PlaylistPanel::restoreLastState()
         return {};
 
     lastAddedPath = state.lastAddedPath;
+    playbackMode = state.playbackMode;
     files.clear();
     selectedIndex = -1;
     currentFile = juce::File();
@@ -495,6 +497,29 @@ void PlaylistPanel::setCurrentFile (const juce::File& file)
     saveState();
 }
 
+int PlaylistPanel::getCurrentIndex() const
+{
+    if (currentFile == juce::File())
+        return -1;
+
+    const auto it = std::find (files.begin(), files.end(), currentFile);
+    return it != files.end() ? (int) std::distance (files.begin(), it) : -1;
+}
+
+void PlaylistPanel::setPlaybackMode (PlaylistStore::PlaybackMode mode)
+{
+    if (playbackMode == mode)
+        return;
+
+    playbackMode = mode;
+    saveState();
+}
+
+void PlaylistPanel::playIndex (int index)
+{
+    chooseFile (index);
+}
+
 bool PlaylistPanel::isInterestedInFileDrag (const juce::StringArray& filesToCheck)
 {
     for (const auto& path : filesToCheck)
@@ -577,7 +602,8 @@ struct LayerListModel final : public juce::ListBoxModel
 class LayerSettingsComponent final : public juce::Component
 {
 public:
-    LayerSettingsComponent()
+    explicit LayerSettingsComponent (const Theme& themeToUse)
+        : theme (themeToUse)
     {
         title.setFont (uiFont (13.5f, true));
         title.setColour (juce::Label::textColourId, ui::textPrimary());
@@ -594,9 +620,22 @@ public:
         infoHint.setVisible (false);
         addAndMakeVisible (infoHint);
 
+        followThemeToggle.setButtonText ("跟随主题色彩");
+        followThemeToggle.setColour (juce::ToggleButton::textColourId, ui::textPrimary());
+        followThemeToggle.setTooltip ("开启后本层主色 / 次色跟随「外观与背景」中的主题主色 / 副色；手动选择颜色会自动关闭跟随");
+        followThemeToggle.onClick = [this]
+        {
+            if (layer != nullptr)
+            {
+                layer->setFollowThemeColour (followThemeToggle.getToggleState());
+                notifyChanged();
+            }
+        };
+        addAndMakeVisible (followThemeToggle);
+
         addAndMakeVisible (colourButton);
         colourButton.setCaption ("主色");
-        colourButton.setTooltip ("图层主色，同时是颜色随机的起点");
+        colourButton.setTooltip ("图层主色（跟随主题时显示主题主色，点击选择颜色后改用自定义颜色）");
         colourButton.onRequestColour = [this] { openColourSelector (false); };
 
         // 渐变开关
@@ -614,7 +653,7 @@ public:
         // 次色按钮：双色渐变与颜色随机的第二端点，始终可编辑
         addAndMakeVisible (colour2Button);
         colour2Button.setCaption ("次色");
-        colour2Button.setTooltip ("第二颜色，用于双色渐变与颜色随机的终点");
+        colour2Button.setTooltip ("第二颜色（跟随主题时显示主题副色，点击选择颜色后改用自定义颜色）");
         colour2Button.onRequestColour = [this] { openColourSelector (true); };
 
         opacityLabel.setText ("不透明度", juce::dontSendNotification);
@@ -734,8 +773,9 @@ public:
 
         setControlsVisible (true);
         title.setText ("层设置 · " + layer->getEffectiveName(), juce::dontSendNotification);
-        colourButton.setSwatchColour (layer->getColour());
-        colour2Button.setSwatchColour (layer->getColour2());
+        followThemeToggle.setToggleState (layer->isFollowingThemeColour(), juce::dontSendNotification);
+        colourButton.setSwatchColour (effectiveColour (false));
+        colour2Button.setSwatchColour (effectiveColour (true));
         gradientToggle.setToggleState (layer->isGradientEnabled(), juce::dontSendNotification);
         showParamsToggle.setToggleState (true, juce::dontSendNotification);
         paramsExpanded = true;
@@ -839,6 +879,16 @@ public:
         repaint();
     }
 
+    void refreshThemeDisplay()
+    {
+        if (layer != nullptr)
+        {
+            followThemeToggle.setToggleState (layer->isFollowingThemeColour(), juce::dontSendNotification);
+            colourButton.setSwatchColour (effectiveColour (false));
+            colour2Button.setSwatchColour (effectiveColour (true));
+        }
+    }
+
     std::function<void()> onChange;
     std::function<void()> onLayoutChanged;
 
@@ -851,6 +901,7 @@ public:
             return juce::jmax (height + 8, 112);
 
         height += 26 + 2 + 22 + 2 + 26 + 4 + 26 + 26;
+        height += 26 + 2;   // 跟随主题色彩行
         height += hasParams ? (26 + 4) : (46 + 6);
         height += 26 + 6;   // 配置预设行
 
@@ -887,6 +938,9 @@ public:
         configRow.removeFromRight (4);
         configCombo.setBounds (configRow);
         area.removeFromTop (6);
+
+        followThemeToggle.setBounds (area.removeFromTop (26));
+        area.removeFromTop (2);
 
         colourButton.setBounds (area.removeFromTop (26));
         area.removeFromTop (2);
@@ -925,10 +979,22 @@ public:
     }
 
 private:
+    juce::Colour effectiveColour (bool secondary) const
+    {
+        if (layer == nullptr)
+            return secondary ? colour2Button.getSwatchColour() : colourButton.getSwatchColour();
+
+        return layer->getEffectiveColour (theme, secondary);
+    }
+
     void notifyChanged()
     {
-        colourButton.setSwatchColour (layer != nullptr ? layer->getColour() : colourButton.getSwatchColour());
-        colour2Button.setSwatchColour (layer != nullptr ? layer->getColour2() : colour2Button.getSwatchColour());
+        if (layer != nullptr)
+        {
+            followThemeToggle.setToggleState (layer->isFollowingThemeColour(), juce::dontSendNotification);
+            colourButton.setSwatchColour (effectiveColour (false));
+            colour2Button.setSwatchColour (effectiveColour (true));
+        }
 
         if (onChange != nullptr)
             onChange();
@@ -938,16 +1004,19 @@ private:
     {
         if (layer != nullptr)
         {
+            if (layer->isFollowingThemeColour())
+            {
+                // 以当前主题色为自定义起点，避免只改一个颜色时另一个跳回旧的自定义值
+                layer->setColour (theme.accent);
+                layer->setColour2 (theme.accent2);
+                layer->setFollowThemeColour (false);
+            }
+
             if (isSecondary)
-            {
                 layer->setColour2 (colour);
-                colour2Button.setSwatchColour (colour);
-            }
             else
-            {
                 layer->setColour (colour);
-                colourButton.setSwatchColour (colour);
-            }
+
             notifyChanged();
         }
     }
@@ -982,6 +1051,7 @@ private:
         configCombo.setVisible (shouldBeVisible);
         configSaveButton.setVisible (shouldBeVisible);
         configDeleteButton.setVisible (shouldBeVisible);
+        followThemeToggle.setVisible (shouldBeVisible);
         colourButton.setVisible (shouldBeVisible);
         gradientToggle.setVisible (shouldBeVisible);
         colour2Button.setVisible (shouldBeVisible);
@@ -1029,8 +1099,9 @@ private:
         if (layer == nullptr)
             return;
 
-        colourButton.setSwatchColour (layer->getColour());
-        colour2Button.setSwatchColour (layer->getColour2());
+        followThemeToggle.setToggleState (layer->isFollowingThemeColour(), juce::dontSendNotification);
+        colourButton.setSwatchColour (effectiveColour (false));
+        colour2Button.setSwatchColour (effectiveColour (true));
         gradientToggle.setToggleState (layer->isGradientEnabled(), juce::dontSendNotification);
         opacity.setValue (layer->getOpacity(), juce::dontSendNotification);
         blend.setSelectedId (static_cast<int> (layer->getBlendMode()) + 1, juce::dontSendNotification);
@@ -1182,6 +1253,7 @@ private:
     }
 
     VisualizerLayer* layer = nullptr;
+    const Theme& theme;
     bool hasParams = true;
     juce::Label title;
     juce::ToggleButton showParamsToggle;
@@ -1190,6 +1262,7 @@ private:
     juce::ComboBox configCombo;
     IconButton configSaveButton { "保存配置", IconGlyph::save };
     IconButton configDeleteButton { "删除配置", IconGlyph::trash, IconButton::Style::ghost };
+    juce::ToggleButton followThemeToggle;
     ColourSwatchButton colourButton;
     juce::ToggleButton gradientToggle;
     ColourSwatchButton colour2Button;
@@ -1214,6 +1287,12 @@ void LayerPanel::refreshSettingsForSelection()
     }
 }
 
+void LayerPanel::refreshThemeDisplay()
+{
+    if (settings != nullptr)
+        settings->refreshThemeDisplay();
+}
+
 void LayerPanel::updateSettingsViewportSize()
 {
     if (settings == nullptr)
@@ -1226,8 +1305,9 @@ void LayerPanel::updateSettingsViewportSize()
 }
 
 //==============================================================================
-LayerPanel::LayerPanel (VisualizerRenderer& rendererToUse, std::function<void()> onChangedCallback)
-    : renderer (rendererToUse), onChanged (std::move (onChangedCallback))
+LayerPanel::LayerPanel (VisualizerRenderer& rendererToUse, const Theme& themeToUse,
+                        std::function<void()> onChangedCallback)
+    : renderer (rendererToUse), theme (themeToUse), onChanged (std::move (onChangedCallback))
 {
     model = std::make_unique<LayerListModel> (*this);
     list.setModel (model.get());
@@ -1265,7 +1345,7 @@ LayerPanel::LayerPanel (VisualizerRenderer& rendererToUse, std::function<void()>
     visibleButton.setIconSize (17.0f);
     visibleButton.setTooltip ("显示 / 隐藏选中层");
 
-    settings = std::make_unique<LayerSettingsComponent>();
+    settings = std::make_unique<LayerSettingsComponent> (theme);
     settings->onChange = [this]
     {
         if (list.getListBoxModel() != nullptr)
@@ -1421,283 +1501,6 @@ void LayerPanel::selectLayer (int index)
         settings->setLayer (getSelectedLayer());
 }
 
-std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& renderer,
-                                                      std::function<void (int selectedIndex)> onLayersChanged)
-{
-    // 画廊式内容：内置效果与自定义弹幕分区显示，点击卡片即添加，再次点击取消
-    auto& registry = LayerRegistry::getInstance();
-    const auto builtinIds = registry.getBuiltinTypeIds();
-    const auto& patterns = DanmakuStore::getInstance().getPatterns();
-
-    auto content = std::make_unique<juce::Component>();
-
-    const int columns = 3;
-    const int gap = 12;
-    const int cardW = (720 - 40 - gap * (columns - 1)) / columns;
-    const int cardH = 78;
-    const int padX = 20;
-    const int placeholderHeight = 62;
-
-    auto rowsFor = [columns] (int count) { return count <= 0 ? 0 : (count + columns - 1) / columns; };
-    auto gridHeight = [&] (int rows) { return rows <= 0 ? 0 : rows * (cardH + gap) - gap; };
-
-    const int builtinRows = rowsFor (builtinIds.size());
-    const int customRows = rowsFor ((int) patterns.size());
-
-    int contentHeight = 16 + 30 + 10;                       // 标题
-    contentHeight += 22 + 8;                                // 「内置效果」分区头
-    contentHeight += gridHeight (builtinRows) + 18;
-    contentHeight += 22 + 8;                                // 「自定义弹幕」分区头
-    contentHeight += customRows == 0 ? placeholderHeight : gridHeight (customRows);
-    contentHeight += 18;
-    content->setSize (720, contentHeight);
-
-    // 标题
-    auto* title = new juce::Label ("title", "选择可视化效果（再次点击可取消）");
-    title->setFont (uiFont (15.5f, true));
-    title->setColour (juce::Label::textColourId, ui::textPrimary());
-    title->setJustificationType (juce::Justification::centredLeft);
-    content->addAndMakeVisible (title);
-    title->setBounds (padX, 16, 680, 30);
-
-    auto addCaption = [&content] (const juce::String& text, juce::Rectangle<int> bounds,
-                                  juce::Colour colour, float fontHeight, bool bold,
-                                  juce::Justification justification)
-    {
-        auto* label = new juce::Label();
-        label->setText (text, juce::dontSendNotification);
-        label->setFont (uiFont (fontHeight, bold));
-        label->setColour (juce::Label::textColourId, colour);
-        label->setJustificationType (justification);
-        content->addAndMakeVisible (label);
-        label->setBounds (bounds);
-    };
-
-    auto addCard = [&] (const juce::String& typeId, const juce::String& displayName,
-                        juce::Colour baseFill, juce::Colour onFill,
-                        juce::Colour textOff, juce::Colour textOn,
-                        int index, int gridTop)
-    {
-        auto* card = new juce::TextButton (displayName, displayName);
-        card->setColour (juce::TextButton::buttonColourId, baseFill);
-        card->setColour (juce::TextButton::buttonOnColourId, onFill);
-        card->setColour (juce::TextButton::textColourOffId, textOff);
-        card->setColour (juce::TextButton::textColourOnId, textOn);
-        card->setClickingTogglesState (false);
-
-        // 已存在的同类效果，卡片进入"已选中"状态
-        bool installed = false;
-
-        for (const auto& layer : renderer.getLayers())
-            if (layer != nullptr && layer->getTypeId() == typeId)
-                installed = true;
-
-        card->setToggleState (installed, juce::dontSendNotification);
-        card->setButtonText ((installed ? "已添加 · " : "") + displayName);
-
-        content->addAndMakeVisible (card);
-
-        const int col = index % columns;
-        const int row = index / columns;
-        const int cardX = padX + col * (cardW + gap);
-        const int cardY = gridTop + row * (cardH + gap);
-
-        // 该效果有已保存的配置时，卡片下方显示配置下拉框：
-        // 未添加时选配置即按配置添加；已添加时切换配置即套用（选「默认参数」恢复默认）
-        const auto savedConfigs = EffectPresetStore::listConfigs (typeId);
-        juce::Component::SafePointer<juce::ComboBox> safeCombo;
-
-        if (savedConfigs.isEmpty())
-        {
-            card->setBounds (cardX, cardY, cardW, cardH);
-        }
-        else
-        {
-            card->setBounds (cardX, cardY, cardW, cardH - 30);
-
-            auto* configCombo = new juce::ComboBox();
-            configCombo->setTextWhenNothingSelected ("默认参数");
-            configCombo->addItem ("默认参数", 1);
-
-            for (int c = 0; c < savedConfigs.size(); ++c)
-                configCombo->addItem (savedConfigs[c], c + 2);
-
-            configCombo->setSelectedId (1, juce::dontSendNotification);
-            configCombo->setTooltip ("选择已保存的效果配置，添加 / 套用到该效果（「默认参数」恢复默认）");
-            content->addAndMakeVisible (configCombo);
-            configCombo->setBounds (cardX, cardY + cardH - 24, cardW, 24);
-            safeCombo = configCombo;
-        }
-
-        juce::Component::SafePointer<juce::Button> safeCard (card);
-
-        card->onClick = [&renderer, safeCard, safeCombo, typeId, displayName, onLayersChanged]
-        {
-            auto& layers = renderer.getLayers();
-            int existingIndex = -1;
-
-            for (int idx = 0; idx < (int) layers.size(); ++idx)
-                if (layers[(size_t) idx] != nullptr && layers[(size_t) idx]->getTypeId() == typeId)
-                {
-                    existingIndex = idx;
-                    break;
-                }
-
-            bool installed;
-            int newSelection;
-
-            if (existingIndex >= 0)
-            {
-                // 第二次点击同一效果：取消（移除该效果）
-                renderer.removeLayer (existingIndex);
-                newSelection = juce::jmin (existingIndex, (int) renderer.getLayers().size() - 1);
-                installed = false;
-            }
-            else
-            {
-                // 第一次点击：添加效果（下拉框选中了已保存配置时先套用该配置）
-                if (auto layer = LayerRegistry::getInstance().create (typeId))
-                {
-                    if (safeCombo != nullptr && safeCombo->getSelectedId() > 1)
-                        EffectPresetStore::applyConfig (typeId, safeCombo->getText(), *layer);
-
-                    renderer.addLayer (std::move (layer));
-                }
-
-                newSelection = (int) renderer.getLayers().size() - 1;
-                installed = true;
-            }
-
-            if (safeCard != nullptr)
-            {
-                safeCard->setToggleState (installed, juce::dontSendNotification);
-                safeCard->setButtonText ((installed ? "已添加 · " : "") + displayName);
-            }
-
-            if (onLayersChanged != nullptr)
-                onLayersChanged (newSelection);
-        };
-
-        if (safeCombo != nullptr)
-        {
-            safeCombo->onChange = [&renderer, safeCard, safeCombo, typeId, displayName, onLayersChanged]
-            {
-                if (safeCombo == nullptr)
-                    return;
-
-                const auto useConfig = safeCombo->getSelectedId() > 1;
-                const auto configName = safeCombo->getText();
-
-                auto& layers = renderer.getLayers();
-                int existingIndex = -1;
-
-                for (int idx = 0; idx < (int) layers.size(); ++idx)
-                    if (layers[(size_t) idx] != nullptr && layers[(size_t) idx]->getTypeId() == typeId)
-                    {
-                        existingIndex = idx;
-                        break;
-                    }
-
-                int newSelection;
-
-                if (existingIndex >= 0)
-                {
-                    // 效果已添加：直接把所选配置套用到该层
-                    auto& existing = *layers[(size_t) existingIndex];
-                    newSelection = existingIndex;
-
-                    if (useConfig)
-                    {
-                        EffectPresetStore::applyConfig (typeId, configName, existing);
-                    }
-                    else if (auto defaults = LayerRegistry::getInstance().create (typeId))
-                    {
-                        // 选「默认参数」：恢复默认参数与配色，保留自定义名称与显隐状态
-                        const auto keepName = existing.getCustomName();
-                        const auto keepVisible = existing.isVisible();
-                        existing.copySettingsFrom (*defaults);
-                        existing.setCustomName (keepName);
-                        existing.setVisible (keepVisible);
-                    }
-                }
-                else
-                {
-                    // 还没添加：按所选配置直接添加该效果（选「默认参数」时仅保留选择，点击卡片再添加）
-                    if (! useConfig)
-                        return;
-
-                    if (auto layer = LayerRegistry::getInstance().create (typeId))
-                    {
-                        EffectPresetStore::applyConfig (typeId, configName, *layer);
-                        renderer.addLayer (std::move (layer));
-                    }
-
-                    newSelection = (int) renderer.getLayers().size() - 1;
-
-                    if (safeCard != nullptr)
-                    {
-                        safeCard->setToggleState (true, juce::dontSendNotification);
-                        safeCard->setButtonText ("已添加 · " + displayName);
-                    }
-                }
-
-                if (onLayersChanged != nullptr)
-                    onLayersChanged (newSelection);
-            };
-        }
-    };
-
-    int y = 16 + 30 + 10;
-
-    // —— 内置效果 ——
-    addCaption ("内置效果", { padX, y, 300, 22 }, ui::textSecondary(), 13.0f, true, juce::Justification::centredLeft);
-    addCaption (juce::String (builtinIds.size()) + " 个", { 720 - padX - 200, y, 200, 22 },
-                ui::textMuted(), 11.5f, false, juce::Justification::centredRight);
-    y += 22 + 8;
-
-    for (int i = 0; i < builtinIds.size(); ++i)
-        addCard (builtinIds[i], registry.getDisplayName (builtinIds[i]),
-                 juce::Colour (0xff0f1829), juce::Colour (0xff1c3a56),
-                 ui::textPrimary(), juce::Colour (0xff8eeaf4),
-                 i, y);
-
-    y += gridHeight (builtinRows) + 18;
-
-    // —— 自定义弹幕 ——
-    addCaption ("自定义弹幕", { padX, y, 300, 22 }, ui::textSecondary(), 13.0f, true, juce::Justification::centredLeft);
-    addCaption ("由「新建弹幕」创建 · 点击添加 / 取消", { 720 - padX - 320, y, 320, 22 },
-                ui::textMuted(), 11.5f, false, juce::Justification::centredRight);
-    y += 22 + 8;
-
-    if (patterns.empty())
-    {
-        auto* empty = new juce::Label ({}, "还没有自定义弹幕，点击左侧「新建弹幕」设计并保存，保存后会出现在这里。");
-        empty->setFont (uiFont (12.0f));
-        empty->setColour (juce::Label::textColourId, ui::textMuted());
-        empty->setColour (juce::Label::backgroundColourId, juce::Colour (0xff0d1626));
-        empty->setJustificationType (juce::Justification::centred);
-        content->addAndMakeVisible (empty);
-        empty->setBounds (padX, y, 720 - padX * 2, placeholderHeight);
-    }
-    else
-    {
-        for (int i = 0; i < (int) patterns.size(); ++i)
-        {
-            const auto& pattern = patterns[(size_t) i];
-            const auto accent = pattern.colour;
-
-            addCard (danmakuTypeIdFor (pattern.id), pattern.name,
-                     juce::Colour (0xff0f1829).interpolatedWith (accent, 0.18f),
-                     juce::Colour (0xff1c3a56).interpolatedWith (accent, 0.38f),
-                     accent.interpolatedWith (juce::Colours::white, 0.58f),
-                     accent.interpolatedWith (juce::Colours::white, 0.22f),
-                     i, y);
-        }
-    }
-
-    return content;
-}
-
 void LayerPanel::addEffect()
 {
     auto safeThis = juce::Component::SafePointer<LayerPanel> (this);
@@ -1711,13 +1514,33 @@ void LayerPanel::addEffect()
         safeThis->notifyChanged();
     });
 
+    constexpr int maxVisibleHeight = 680;
+    const int galleryWidth = content->getWidth();
+    const int galleryHeight = content->getHeight();
+
     juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content.release());
     options.dialogTitle = "添加效果";
-    options.dialogBackgroundColour = juce::Colour (0xff0c1423);
+    options.dialogBackgroundColour = juce::Colour (0xff070b13);
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = true;
     options.resizable = false;
+
+    if (galleryHeight > maxVisibleHeight)
+    {
+        // 内容超过屏幕可容纳高度时使用纵向滚动，避免弹窗被裁切
+        auto* viewport = new juce::Viewport();
+        viewport->setScrollBarsShown (true, false);
+        viewport->setScrollBarThickness (8);
+        viewport->setWantsKeyboardFocus (false);
+        viewport->setViewedComponent (content.release(), true);
+        viewport->setSize (galleryWidth, maxVisibleHeight);
+        options.content.setOwned (viewport);
+    }
+    else
+    {
+        options.content.setOwned (content.release());
+    }
+
     options.launchAsync();
 }
 
