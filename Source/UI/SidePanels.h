@@ -128,9 +128,9 @@ private:
 };
 
 /** 「添加效果」画廊内容（实现位于 EffectGallery.cpp）：
-    顶部为「全部 / 内置效果 / 自定义弹幕」页签，卡片带图标与说明；已保存的配置以胶囊按钮平铺在卡片下方，
-    弹幕卡片附带水平 / 垂直位置滑块。点击卡片切换图层状态，点击配置胶囊套用配置，
-    随后以建议的选中索引调用 onLayersChanged。 */
+    顶部为「全部 / 内置效果 / 自定义弹幕」页签，卡片带图标与说明；已保存的配置以胶囊按钮平铺在卡片下方。
+    点击卡片切换图层状态，点击配置胶囊套用配置，随后以建议的选中索引调用 onLayersChanged。
+    自定义弹幕的水平 / 垂直位置在图层添加后于「层设置 → 显示参数」中调整。 */
 std::unique_ptr<juce::Component> createEffectGallery (VisualizerRenderer& renderer,
                                                       std::function<void (int selectedIndex)> onLayersChanged);
 

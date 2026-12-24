@@ -1355,53 +1355,14 @@ void runDanmakuSelfTest (const juce::File& outputDir)
 
             check (starCard != nullptr, "gallery shows saved danmaku card");
 
-            // 自定义弹幕卡片自带「水平 / 垂直」位置滑块（每个自定义弹幕 2 个）
+            // 自定义弹幕卡片不再附带「水平 / 垂直」位置滑块：位置在添加后于左侧「层设置 → 显示参数」中调整
             int gallerySliders = 0;
 
             for (auto* child : gallery->getChildren())
-            {
-                if (auto* slider = dynamic_cast<juce::Slider*> (child))
-                {
-                    if (slider->isHorizontal() && slider->getMinimum() == 0.0 && slider->getMaximum() == 1.0)
-                        ++gallerySliders;
-                }
-            }
+                if (dynamic_cast<juce::Slider*> (child) != nullptr)
+                    ++gallerySliders;
 
-            check (gallerySliders == (int) store.getPatterns().size() * 2, "gallery danmaku cards show position sliders");
-
-            juce::Slider* starPosX = nullptr;
-            juce::Slider* starPosY = nullptr;
-
-            if (starCard != nullptr)
-            {
-                std::vector<juce::Slider*> starSliders;
-
-                for (auto* child : gallery->getChildren())
-                {
-                    if (auto* slider = dynamic_cast<juce::Slider*> (child))
-                    {
-                        if (slider->isHorizontal()
-                            && slider->getX() > starCard->getX()
-                            && slider->getRight() <= starCard->getRight()
-                            && slider->getY() > starCard->getBottom()
-                            && slider->getY() - starCard->getY() < 100)
-                        {
-                            starSliders.push_back (slider);
-                        }
-                    }
-                }
-
-                std::sort (starSliders.begin(), starSliders.end(),
-                           [] (juce::Slider* a, juce::Slider* b) { return a->getY() < b->getY(); });
-
-                if (starSliders.size() >= 2)
-                {
-                    starPosX = starSliders[0];
-                    starPosY = starSliders[1];
-                }
-            }
-
-            check (starPosX != nullptr && starPosY != nullptr, "star danmaku card has horizontal + vertical sliders");
+            check (gallerySliders == 0, "gallery danmaku cards have no position sliders");
 
             if (starCard != nullptr)
             {
@@ -1410,18 +1371,24 @@ void runDanmakuSelfTest (const juce::File& outputDir)
                            && starCard->getButtonText().startsWith ("已添加 · "),
                        "gallery card click adds danmaku layer");
 
-                if (starPosX != nullptr && starPosY != nullptr && galleryRenderer.getLayers().size() == 1)
+                if (galleryRenderer.getLayers().size() == 1)
                 {
                     auto& starLayer = *galleryRenderer.getLayers()[0];
-                    check (std::abs (starPosX->getValue() - (double) starLayer.getParam ("posX")) < 1e-3
-                               && std::abs (starPosY->getValue() - (double) starLayer.getParam ("posY")) < 1e-3,
-                           "gallery position sliders start from danmaku layer position");
+                    check (std::abs (starLayer.getParam ("posX") - 0.5f) < 1e-3f
+                               && std::abs (starLayer.getParam ("posY") - 0.40f) < 1e-3f,
+                           "gallery-added danmaku layer starts at pattern position");
 
-                    starPosX->setValue (0.25, juce::sendNotificationSync);
-                    starPosY->setValue (0.70, juce::sendNotificationSync);
+                    // 添加后通过图层参数（左侧「层设置 → 显示参数」）调整水平 / 垂直位置
+                    starLayer.setParam ("posX", 0.25f);
+                    starLayer.setParam ("posY", 0.70f);
                     check (std::abs (starLayer.getParam ("posX") - 0.25f) < 1e-3f
                                && std::abs (starLayer.getParam ("posY") - 0.70f) < 1e-3f,
-                           "gallery position sliders live-update installed danmaku layer");
+                           "danmaku layer position adjustable via layer params");
+                }
+                else
+                {
+                    check (false, "gallery-added danmaku layer starts at pattern position");
+                    check (false, "danmaku layer position adjustable via layer params");
                 }
 
                 starCard->onClick();
@@ -1429,26 +1396,8 @@ void runDanmakuSelfTest (const juce::File& outputDir)
                            && ! starCard->getButtonText().startsWith ("已添加 · "),
                        "gallery card second click removes danmaku layer");
 
-                // 未添加时预设位置：拖动滑块后点击卡片，新图层直接采用滑块位置
-                if (starPosX != nullptr && starPosY != nullptr)
-                {
-                    starPosX->setValue (0.30);
-                    starPosY->setValue (0.60);
-                }
-
+                // 重新添加一层，让截图保留「已添加」状态
                 starCard->onClick();
-
-                if (galleryRenderer.getLayers().size() == 1 && starPosX != nullptr && starPosY != nullptr)
-                {
-                    auto& starLayer = *galleryRenderer.getLayers()[0];
-                    check (std::abs (starLayer.getParam ("posX") - 0.30f) < 1e-3f
-                               && std::abs (starLayer.getParam ("posY") - 0.60f) < 1e-3f,
-                           "gallery applies preset position when adding danmaku");
-                }
-                else
-                {
-                    check (false, "gallery applies preset position when adding danmaku");
-                }
             }
 
             // 截图时保留「已添加」状态
@@ -1467,7 +1416,7 @@ void runDanmakuSelfTest (const juce::File& outputDir)
             log << "INFO effect_gallery.png size=" << gallery->getWidth() << "x" << gallery->getHeight() << "\n";
         }
 
-        // 图层面板：「添加效果」旁的新建弹幕按钮 + 选中弹幕层时的层设置提示
+        // 图层面板：选中弹幕层时，左侧「层设置 → 显示参数」提供水平 / 垂直位置滑块并写回图层
         {
             ms::VisualizerRenderer panelRenderer;
 
@@ -1478,8 +1427,48 @@ void runDanmakuSelfTest (const juce::File& outputDir)
             ms::LayerPanel panel (panelRenderer, panelTheme, [] {});
             panel.setSize (306, 640);
             panel.refresh();
+            panel.selectLayer (0);
+
             auto panelImage = panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.0f);
             writePng (panelImage, "layer_panel.png");
+
+            std::vector<juce::Slider*> positionSliders;
+            std::function<void (juce::Component&)> collectSliders =
+                [&collectSliders, &positionSliders] (juce::Component& parent)
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (auto* slider = dynamic_cast<juce::Slider*> (child))
+                    {
+                        const auto value = (float) slider->getValue();
+
+                        if (slider->isHorizontal() && slider->getMinimum() == 0.0 && slider->getMaximum() == 1.0
+                            && (std::abs (value - 0.5f) < 1e-3f || std::abs (value - 0.40f) < 1e-3f))
+                        {
+                            positionSliders.push_back (slider);
+                        }
+                    }
+
+                    collectSliders (*child);
+                }
+            };
+            collectSliders (panel);
+
+            check (positionSliders.size() == 2, "layer settings expose danmaku horizontal + vertical sliders");
+
+            if (positionSliders.size() == 2 && ! panelRenderer.getLayers().empty())
+            {
+                auto& layer = *panelRenderer.getLayers()[0];
+                juce::Slider* sliderX = std::abs ((float) positionSliders[0]->getValue() - 0.5f) < 1e-3f
+                                          ? positionSliders[0] : positionSliders[1];
+                juce::Slider* sliderY = sliderX == positionSliders[0] ? positionSliders[1] : positionSliders[0];
+
+                sliderX->setValue (0.25, juce::sendNotificationSync);
+                sliderY->setValue (0.70, juce::sendNotificationSync);
+                check (std::abs (layer.getParam ("posX") - 0.25f) < 1e-3f
+                           && std::abs (layer.getParam ("posY") - 0.70f) < 1e-3f,
+                       "layer settings sliders update danmaku position params");
+            }
         }
 
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);

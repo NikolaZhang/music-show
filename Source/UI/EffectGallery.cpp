@@ -38,8 +38,6 @@ constexpr int gridGap           = 12;
 constexpr int gridCardWidth     = (galleryWidth - galleryPadX * 2 - gridGap * (gridColumns - 1)) / gridColumns;
 constexpr int builtinCardHeight = 64;
 constexpr int danmakuCardHeight = 46;
-constexpr int sliderTrayGap     = 6;
-constexpr int sliderTrayHeight  = 62;
 constexpr int chipHeight        = 24;
 constexpr int chipGap           = 6;
 constexpr int trayPaddingX      = 8;
@@ -805,7 +803,7 @@ public:
         };
 
         paintSection (builtinHeaderRect, "内置效果", builtinCount, "点击卡片添加 / 移除");
-        paintSection (customHeaderRect, "自定义弹幕", customCount, "由「新建弹幕」创建 · 可预先设定水平 / 垂直位置");
+        paintSection (customHeaderRect, "自定义弹幕", customCount, "由「新建弹幕」创建 · 添加后可在层设置中调整位置");
 
         if (! emptyStateRect.isEmpty())
         {
@@ -816,21 +814,11 @@ public:
                               emptyStateRect, juce::Justification::centred, 2);
         }
 
-        // —— 卡片下方的配置胶囊托盘 / 弹幕位置托盘 ——
+        // —— 卡片下方的配置胶囊托盘 ——
         for (const auto& item : items)
         {
             if (! item.visible)
                 continue;
-
-            if (! item.sliderTray.isEmpty())
-            {
-                ui::drawInset (g, item.sliderTray.toFloat(), 10.0f);
-
-                g.setColour (ui::textMuted());
-                g.setFont (uiFont (10.5f));
-                g.drawText ("水平", item.posXLabel, juce::Justification::centredLeft, false);
-                g.drawText ("垂直", item.posYLabel, juce::Justification::centredLeft, false);
-            }
 
             if (! item.chipTray.isEmpty())
                 ui::drawInset (g, item.chipTray.toFloat(), 10.0f);
@@ -852,17 +840,12 @@ private:
         juce::String name;
         std::unique_ptr<EffectCard> card;
         std::vector<ChipEntry> chips;
-        std::unique_ptr<juce::Slider> posX;
-        std::unique_ptr<juce::Slider> posY;
         int activeChip = 0;
 
         // 布局缓存（paint 与命中 / 测试共用）
         juce::Rectangle<int> cell;
         juce::Rectangle<int> cardBounds;
-        juce::Rectangle<int> sliderTray;
         juce::Rectangle<int> chipTray;
-        juce::Rectangle<int> posXLabel;
-        juce::Rectangle<int> posYLabel;
     };
 
     //==========================================================================
@@ -892,17 +875,14 @@ private:
         const auto builtinIds = registry.getBuiltinTypeIds();
 
         for (int i = 0; i < builtinIds.size(); ++i)
-            addItem (builtinIds[i], registry.getDisplayName (builtinIds[i]), false, juce::Colour(), 0.5f, 0.5f);
+            addItem (builtinIds[i], registry.getDisplayName (builtinIds[i]), false, juce::Colour());
 
         for (const auto& pattern : DanmakuStore::getInstance().getPatterns())
-            addItem (danmakuTypeIdFor (pattern.id), pattern.name, true,
-                     makeReadableAccent (pattern.colour),
-                     juce::jlimit (0.0f, 1.0f, pattern.get ("posX")),
-                     juce::jlimit (0.0f, 1.0f, pattern.get ("posY")));
+            addItem (danmakuTypeIdFor (pattern.id), pattern.name, true, makeReadableAccent (pattern.colour));
     }
 
     void addItem (const juce::String& typeId, const juce::String& name, bool isDanmaku,
-                  juce::Colour danmakuAccent, float defaultPosX, float defaultPosY)
+                  juce::Colour danmakuAccent)
     {
         const auto safeThis = juce::Component::SafePointer<EffectGalleryComponent> (this);
         const auto meta = isDanmaku ? EffectMeta { "自定义弹幕", danmakuAccent } : getBuiltinMeta (typeId);
@@ -916,65 +896,9 @@ private:
         item.card->setTooltip ("点击添加「" + name + "」；再次点击移除");
         addAndMakeVisible (*item.card);
 
-        // 已存在的同类图层：卡片直接进入「已添加」状态，弹幕滑块以已有图层的位置为准
+        // 已存在的同类图层：卡片直接进入「已添加」状态
         const auto existingIndex = findLayerIndexFor (typeId);
         const bool installed = existingIndex >= 0;
-
-        if (isDanmaku)
-        {
-            float posXValue = defaultPosX;
-            float posYValue = defaultPosY;
-
-            if (installed)
-            {
-                const auto& existing = *renderer.getLayers()[(size_t) existingIndex];
-                posXValue = existing.getParam ("posX");
-                posYValue = existing.getParam ("posY");
-            }
-
-            const auto makeSlider = [this] (float value, const juce::String& tooltip)
-            {
-                auto slider = std::make_unique<juce::Slider> (juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-                slider->setTextBoxStyle (juce::Slider::TextBoxRight, false, 40, 18);
-                slider->setRange (0.0, 1.0, 0.01);
-                slider->setValue ((double) value, juce::dontSendNotification);
-                slider->setTooltip (tooltip);
-                slider->setWantsKeyboardFocus (false);
-                addAndMakeVisible (*slider);
-                return slider;
-            };
-
-            item.posX = makeSlider (posXValue, "弹幕水平位置（0 = 最左，1 = 最右）；添加后也可在层设置中调整");
-            item.posY = makeSlider (posYValue, "弹幕垂直位置（0 = 顶部，1 = 底部）；添加后也可在层设置中调整");
-
-            // 位置滑块：图层已添加时实时更新该层的水平 / 垂直位置（拖动结束时通知一次重绘）
-            auto* sliderX = item.posX.get();
-            auto* sliderY = item.posY.get();
-
-            const auto updatePosition = [safeThis, typeId, sliderX, sliderY] (bool notify)
-            {
-                if (safeThis == nullptr)
-                    return;
-
-                const auto layerIndex = safeThis->findLayerIndexFor (typeId);
-
-                if (layerIndex < 0)
-                    return;
-
-                auto& layer = *safeThis->renderer.getLayers()[(size_t) layerIndex];
-                layer.setParam ("posX", (float) sliderX->getValue());
-                layer.setParam ("posY", (float) sliderY->getValue());
-
-                if (notify && safeThis->onLayersChanged != nullptr)
-                    safeThis->onLayersChanged (layerIndex);
-            };
-
-            for (auto* slider : { sliderX, sliderY })
-            {
-                slider->onValueChange = [slider, updatePosition] { updatePosition (! slider->isMouseButtonDown()); };
-                slider->onDragEnd = [updatePosition] { updatePosition (true); };
-            }
-        }
 
         // 已保存的配置 → 直接平铺的胶囊按钮（「默认」+ 各配置名），无需展开下拉框
         const auto savedConfigs = EffectPresetStore::listConfigs (typeId);
@@ -1071,11 +995,8 @@ private:
     {
         int height = item.danmaku ? danmakuCardHeight : builtinCardHeight;
 
-        if (item.posX != nullptr)
-            height += sliderTrayGap + sliderTrayHeight;
-
         if (! item.chips.empty())
-            height += (item.posX != nullptr ? 6 : 8) + chipsTrayHeight (item);
+            height += 8 + chipsTrayHeight (item);
 
         return height;
     }
@@ -1086,35 +1007,13 @@ private:
         item.cardBounds = { cardX, cardY, gridCardWidth, cardHeight };
         item.card->setBounds (item.cardBounds);
 
-        item.sliderTray = {};
         item.chipTray = {};
-        item.posXLabel = {};
-        item.posYLabel = {};
 
         int cursorY = cardY + cardHeight;
 
-        if (item.posX != nullptr && item.posY != nullptr)
-        {
-            cursorY += sliderTrayGap;
-            item.sliderTray = { cardX, cursorY, gridCardWidth, sliderTrayHeight };
-
-            const int row1Y = cursorY + trayPaddingY;
-            const int row2Y = row1Y + 24;
-            const int labelX = cardX + 13;
-            const int sliderX = cardX + 46;
-            const int sliderWidth = gridCardWidth - (sliderX - cardX) - 12;
-
-            item.posXLabel = { labelX, row1Y, 30, 22 };
-            item.posYLabel = { labelX, row2Y, 30, 22 };
-            item.posX->setBounds (sliderX, row1Y, sliderWidth, 22);
-            item.posY->setBounds (sliderX, row2Y, sliderWidth, 22);
-
-            cursorY += sliderTrayHeight;
-        }
-
         if (! item.chips.empty())
         {
-            cursorY += item.posX != nullptr ? 6 : 8;
+            cursorY += 8;
 
             const int trayHeight = chipsTrayHeight (item);
             item.chipTray = { cardX, cursorY, gridCardWidth, trayHeight };
@@ -1176,12 +1075,6 @@ private:
 
             for (auto& entry : item.chips)
                 entry.chip->setVisible (visible);
-
-            if (item.posX != nullptr)
-                item.posX->setVisible (visible);
-
-            if (item.posY != nullptr)
-                item.posY->setVisible (visible);
 
             if (visible)
                 (item.danmaku ? customIndices : builtinIndices).push_back (i);
@@ -1260,15 +1153,6 @@ private:
             item.chips[(size_t) i].chip->setActive (i == activeIndex);
     }
 
-    void syncSliders (Item& item, const VisualizerLayer& layer)
-    {
-        if (item.posX != nullptr)
-            item.posX->setValue ((double) layer.getParam ("posX"), juce::dontSendNotification);
-
-        if (item.posY != nullptr)
-            item.posY->setValue ((double) layer.getParam ("posY"), juce::dontSendNotification);
-    }
-
     void onCardClicked (size_t itemIndex)
     {
         if (itemIndex >= items.size())
@@ -1289,17 +1173,11 @@ private:
         }
         else
         {
-            // 第一次点击：添加效果（已选配置胶囊时先套用该配置，再应用弹幕滑块的预设位置）
+            // 第一次点击：添加效果（已选配置胶囊时先套用该配置）
             if (auto layer = LayerRegistry::getInstance().create (item.typeId))
             {
                 if (item.activeChip > 0 && item.activeChip < (int) item.chips.size())
                     EffectPresetStore::applyConfig (item.typeId, item.chips[(size_t) item.activeChip].configName, *layer);
-
-                if (item.posX != nullptr && item.posY != nullptr)
-                {
-                    layer->setParam ("posX", (float) item.posX->getValue());
-                    layer->setParam ("posY", (float) item.posY->getValue());
-                }
 
                 renderer.addLayer (std::move (layer));
             }
@@ -1350,7 +1228,6 @@ private:
                 existing.setVisible (keepVisible);
             }
 
-            syncSliders (item, existing);
             newSelection = existingIndex;
         }
         else
@@ -1362,7 +1239,6 @@ private:
             if (auto layer = LayerRegistry::getInstance().create (item.typeId))
             {
                 EffectPresetStore::applyConfig (item.typeId, configName, *layer);
-                syncSliders (item, *layer);
                 renderer.addLayer (std::move (layer));
             }
 
